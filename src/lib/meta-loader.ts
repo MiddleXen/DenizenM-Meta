@@ -318,7 +318,8 @@ export function generateMechanismExample(
   } else if (input === 'elementtag(decimal)') {
     paramSet = SAMPLE_DECIMALS;
   } else {
-    const inputObjType = objectTypes[input] || objectTypes[input + 'tag'];
+    const inputBase = input.split('(')[0].trim();
+    const inputObjType = objectTypes[input] || objectTypes[inputBase] || objectTypes[inputBase + 'tag'];
     if (inputObjType && inputObjType.exampleValues && inputObjType.exampleValues.length > 0) {
       paramSet = inputObjType.exampleValues;
     }
@@ -702,6 +703,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         return p && p.trim().toLowerCase() !== 'paper' ? p.trim() : undefined;
       })(),
       deprecated: getFirst('deprecated') || undefined,
+      guide: getFirst('guide') || undefined,
       sourceFile: block.url,
       rawValues: Object.fromEntries(map.entries()),
       searchHelper: { perfectMatches: [], synonyms: [], strongs: [], decents: [], backups: [] },
@@ -717,7 +719,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const syntax = getFirst('syntax');
         const short = getFirst('short');
         const desc = getFirst('description');
-        const cmdTags = getFirst('tags').split('\n').filter(Boolean);
+        const cmdTags = getAll('tags').flatMap((s) => s.split('\n')).filter(Boolean);
         const usages = getAll('usage');
         const guide = getFirst('guide') || undefined;
 
@@ -782,13 +784,13 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       }
 
       case 'event': {
-        const evtLines = getFirst('events').split('\n').filter(Boolean);
+        const evtLines = getAll('events').flatMap((s) => s.split('\n')).filter(Boolean);
         if (evtLines.length === 0) break;
         const name = evtLines[0];
         const clean = name.toLowerCase().replace(/[<>'()]/g, '');
         const triggers = getFirst('triggers');
-        const context = getFirst('context').split('\n').filter(Boolean);
-        const determinations = getFirst('determine').split('\n').filter(Boolean);
+        const context = getAll('context').flatMap((s) => s.split('\n')).filter(Boolean);
+        const determinations = getAll('determine').flatMap((s) => s.split('\n')).filter(Boolean);
         const switches: string[] = [];
         const switchNames: string[] = [];
         for (const sw of getAll('switch')) {
@@ -832,7 +834,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const clean = fullName.toLowerCase();
         const input = getFirst('input');
         const desc = getFirst('description');
-        const mechTags = getFirst('tags').split('\n').filter(Boolean);
+        const mechTags = getAll('tags').flatMap((s) => s.split('\n')).filter(Boolean);
         const mechExamples = getAll('example');
 
         const mechObj: MetaMechanismObject = {
@@ -861,6 +863,12 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const fullName = `${propObj}.${propName}`;
         const input = getFirst('input');
         const desc = getFirst('description');
+        const tagDescExtra = getAll('tag').filter(Boolean).join('\n');
+        const mechDescExtra = getAll('mechanism').filter(Boolean).join('\n');
+        const sharedExamples = getAll('example');
+        const tagExamples = [...sharedExamples, ...getAll('tag-example')];
+        const mechExamples = [...sharedExamples, ...getAll('mechanism-example')];
+        const propGroup = baseObj.group || 'Properties';
         const asTag = `<${fullName}>`;
         const cleanedTagStr = cleanTag(asTag);
         const clean = cleanedTagStr.toLowerCase();
@@ -873,6 +881,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const mechClean = fullName.toLowerCase();
         const mechObj: MetaMechanismObject = {
           ...baseObj,
+          group: propGroup,
           type: 'Mechanism',
           name: fullName,
           cleanName: mechClean,
@@ -881,16 +890,17 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
           mechObject: propObj,
           mechName: propName,
           input,
-          description: `(Property) ${hasControls ? 'Sets' : ''}${cleanedDesc}`,
+          description: `(Property) ${hasControls ? 'Sets' : ''}${cleanedDesc}${mechDescExtra ? '\n' + mechDescExtra : ''}`,
           tags: [asTag],
-          examples: getAll('example'),
-          groupingString: baseObj.group || `${propObj} Mechanisms`,
+          examples: mechExamples,
+          groupingString: `${propObj} Mechanisms`,
         };
         mechanisms[mechClean] = mechObj;
 
         // Auto Tag
         const tagObj: MetaTagObject = {
           ...baseObj,
+          group: propGroup,
           type: 'Tag',
           name: asTag,
           cleanName: clean,
@@ -900,11 +910,12 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
           beforeDot,
           afterDotCleaned: afterDot,
           returns: input,
-          description: `(Property) ${hasControls ? 'Returns' : ''}${cleanedDesc}`,
+          description: `(Property) ${hasControls ? 'Returns' : ''}${cleanedDesc}${tagDescExtra ? '\n' + tagDescExtra : ''}`,
           mechanism: fullName,
-          examples: getAll('example'),
+          examples: tagExamples,
           allowsParam: false,
           requiresParam: false,
+          parsedFormatParts: parseTagFormat(asTag),
           groupingString: beforeDot,
         };
         tags[clean] = tagObj;
@@ -912,13 +923,14 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       }
 
       case 'action': {
-        const actionLines = getFirst('actions').split('\n').filter(Boolean);
+        const actionLines = getAll('actions').flatMap((s) => s.split('\n')).filter(Boolean);
         if (actionLines.length === 0) break;
         const name = actionLines[0];
         const clean = name.toLowerCase();
         const triggers = getFirst('triggers');
-        const context = getFirst('context').split('\n').filter(Boolean);
-        const determinations = getFirst('determine').split('\n').filter(Boolean);
+        const context = getAll('context').flatMap((s) => s.split('\n')).filter(Boolean);
+        const determinations = getAll('determine').flatMap((s) => s.split('\n')).filter(Boolean);
+        const actionExamples = getAll('example');
 
         const actObj: MetaActionObject = {
           ...baseObj,
@@ -931,6 +943,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
           triggers,
           context,
           determinations,
+          examples: actionExamples.length > 0 ? actionExamples : undefined,
           groupingString: 'NPC Actions',
         };
         actions[clean] = actObj;
@@ -1010,23 +1023,170 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     }
   }
 
-  // Helper for tag lookup with down-typing (PlayerTag/NPCTag -> EntityTag) and prefix normalization
-  const findTag = (rawTag: string): MetaTagObject | null => {
+  // Apply <--[extension] blocks onto their target meta objects (mirrors SharpDenizenTools MetaExtension)
+  const applyExtensionToObject = (target: AnyMetaObject, ext: (typeof extensions)[number]) => {
+    const extMetaKeys = new Set(['name', 'target_type', 'target_name', 'include_existing']);
+    const grouped = new Map<string, string[]>();
+    for (const [k, v] of ext.pairs) {
+      if (extMetaKeys.has(k)) continue;
+      if (!grouped.has(k)) grouped.set(k, []);
+      grouped.get(k)!.push(v);
+    }
+
+    for (const [key, vals] of grouped.entries()) {
+      const joined = vals.join('\n\n');
+      const lines = vals.flatMap((s) => s.split('\n')).filter(Boolean);
+
+      if (key === 'synonyms') {
+        const extra = vals.flatMap((s) => s.split(',').map((x) => x.trim().toLowerCase())).filter(Boolean);
+        target.synonyms = ext.includeExisting ? Array.from(new Set([...target.synonyms, ...extra])) : extra;
+        continue;
+      }
+      if (key === 'warning') {
+        target.warnings = ext.includeExisting ? [...target.warnings, ...vals] : vals;
+        continue;
+      }
+      if (key === 'guide') {
+        target.guide = vals[0] || target.guide;
+        continue;
+      }
+      if (key === 'deprecated') {
+        target.deprecated = joined || target.deprecated;
+        continue;
+      }
+
+      if (target.type === 'Command') {
+        const cmd = target as MetaCommandObject;
+        if (key === 'description') cmd.description = ext.includeExisting && cmd.description ? `${cmd.description}\n\n${joined}` : joined;
+        else if (key === 'tags') cmd.tags = ext.includeExisting ? [...cmd.tags, ...lines] : lines;
+        else if (key === 'usage') cmd.usages = ext.includeExisting ? [...cmd.usages, ...vals] : vals;
+      } else if (target.type === 'Tag') {
+        const tag = target as MetaTagObject;
+        if (key === 'description' || key === 'tag') tag.description = ext.includeExisting && tag.description ? `${tag.description}\n\n${joined}` : joined;
+        else if (key === 'example' || key === 'tag-example') tag.examples = ext.includeExisting ? [...tag.examples, ...vals] : vals;
+      } else if (target.type === 'Mechanism') {
+        const mech = target as MetaMechanismObject;
+        if (key === 'description' || key === 'mechanism') mech.description = ext.includeExisting && mech.description ? `${mech.description}\n\n${joined}` : joined;
+        else if (key === 'tags') mech.tags = ext.includeExisting ? [...mech.tags, ...lines] : lines;
+        else if (key === 'example' || key === 'mechanism-example') mech.examples = ext.includeExisting ? [...mech.examples, ...vals] : vals;
+      } else if (target.type === 'Event') {
+        const evt = target as MetaEventObject;
+        if (key === 'triggers') evt.triggers = ext.includeExisting && evt.triggers ? `${evt.triggers}\n\n${joined}` : joined;
+        else if (key === 'events') {
+          evt.events = ext.includeExisting ? [...evt.events, ...lines] : lines;
+          evt.cleanEvents = evt.events.map((s) => s.toLowerCase().replace(/[<>'()]/g, ''));
+          evt.overlyCleanedEvents = evt.events.map((s) => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[<>'()]/g, '').trim());
+        } else if (key === 'context') evt.context = ext.includeExisting ? [...evt.context, ...lines] : lines;
+        else if (key === 'determine') evt.determinations = ext.includeExisting ? [...evt.determinations, ...lines] : lines;
+        else if (key === 'switch') {
+          if (!ext.includeExisting) {
+            evt.switches = [];
+            evt.switchNames = [];
+          }
+          for (const s of lines) {
+            evt.switches.push(s);
+            evt.switchNames.push(s.split(' ')[0].split(':')[0].toLowerCase());
+          }
+        } else if (key === 'example') evt.examples = ext.includeExisting ? [...evt.examples, ...vals] : vals;
+        else if (key === 'player') evt.player = joined;
+        else if (key === 'npc') evt.npc = joined;
+      } else if (target.type === 'Action') {
+        const act = target as MetaActionObject;
+        if (key === 'triggers') act.triggers = ext.includeExisting && act.triggers ? `${act.triggers}\n\n${joined}` : joined;
+        else if (key === 'context') act.context = ext.includeExisting ? [...act.context, ...lines] : lines;
+        else if (key === 'determine') act.determinations = ext.includeExisting ? [...act.determinations, ...lines] : lines;
+        else if (key === 'example') act.examples = ext.includeExisting ? [...(act.examples || []), ...vals] : vals;
+      } else if (target.type === 'Language') {
+        const lang = target as MetaLanguageObject;
+        if (key === 'description') lang.description = ext.includeExisting && lang.description ? `${lang.description}\n\n${joined}` : joined;
+      } else if (target.type === 'ObjectType') {
+        const ot = target as MetaObjectTypeObject;
+        if (key === 'description') ot.description = ext.includeExisting && ot.description ? `${ot.description}\n\n${joined}` : joined;
+        else if (key === 'matchable') ot.matchable = ext.includeExisting && ot.matchable ? `${ot.matchable}\n\n${joined}` : joined;
+      }
+    }
+  };
+
+  for (const ext of extensions) {
+    const tType = ext.targetType.trim().toLowerCase();
+    const tName = ext.targetName.trim().toLowerCase();
+    if (tType === 'command' && commands[tName]) {
+      applyExtensionToObject(commands[tName], ext);
+    } else if (tType === 'tag') {
+      const tagKey = cleanTag(ext.targetName).toLowerCase();
+      if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
+    } else if (tType === 'mechanism' && mechanisms[tName]) {
+      applyExtensionToObject(mechanisms[tName], ext);
+    } else if (tType === 'property') {
+      if (mechanisms[tName]) applyExtensionToObject(mechanisms[tName], ext);
+      if (tags[tName]) applyExtensionToObject(tags[tName], ext);
+    } else if (tType === 'event') {
+      const evtKey = tName.replace(/[<>'()]/g, '');
+      if (events[evtKey]) applyExtensionToObject(events[evtKey], ext);
+    } else if (tType === 'action' && actions[tName]) {
+      applyExtensionToObject(actions[tName], ext);
+    } else if (tType === 'language' && languages[tName]) {
+      applyExtensionToObject(languages[tName], ext);
+    } else if (tType === 'objecttype' && objectTypes[tName]) {
+      applyExtensionToObject(objectTypes[tName], ext);
+    }
+  }
+
+  // Link ObjectType reverse inheritance (`extendedBy` from `baseTypeName` and `implementsNames`)
+  const extendedBySets = new Map<string, Set<string>>();
+  for (const ot of Object.values(objectTypes)) {
+    const parents: string[] = [];
+    if (ot.baseTypeName && ot.baseTypeName.toLowerCase() !== 'none') {
+      parents.push(ot.baseTypeName.toLowerCase());
+    }
+    for (const impl of ot.implementsNames) {
+      if (impl && impl.toLowerCase() !== 'none') {
+        parents.push(impl.toLowerCase());
+      }
+    }
+    for (const pKey of parents) {
+      if (objectTypes[pKey] && pKey !== ot.cleanName) {
+        if (!extendedBySets.has(pKey)) extendedBySets.set(pKey, new Set());
+        extendedBySets.get(pKey)!.add(ot.name);
+      }
+    }
+  }
+  for (const [pKey, children] of extendedBySets.entries()) {
+    objectTypes[pKey].extendedBy = Array.from(children).sort((a, b) => a.localeCompare(b));
+  }
+
+  // Helper for tag lookup walking the real ObjectType inheritance graph (baseType + implements)
+  const findTag = (rawTag: string, visited = new Set<string>()): MetaTagObject | null => {
     const cleaned = cleanTag(rawTag).toLowerCase();
+    if (visited.has(cleaned)) return null;
+    visited.add(cleaned);
     if (tags[cleaned]) {
       return tags[cleaned];
     }
     const dotIndex = cleaned.indexOf('.');
     if (dotIndex > 0) {
       const tagBase = cleaned.slice(0, dotIndex);
-      let secondarySearch: string | null = null;
-      if (tagBase === 'playertag' || tagBase === 'npctag') {
-        secondarySearch = 'entitytag' + cleaned.slice(dotIndex);
+      const rest = cleaned.slice(dotIndex);
+      const ot = objectTypes[tagBase] || (!tagBase.endsWith('tag') ? objectTypes[tagBase + 'tag'] : undefined);
+      if (ot) {
+        if (ot.cleanName !== tagBase) {
+          const direct = findTag(ot.cleanName + rest, visited);
+          if (direct) return direct;
+        }
+        if (ot.baseTypeName && ot.baseTypeName.toLowerCase() !== 'none') {
+          const fromBase = findTag(ot.baseTypeName.toLowerCase() + rest, visited);
+          if (fromBase) return fromBase;
+        }
+        for (const impl of ot.implementsNames) {
+          if (impl && impl.toLowerCase() !== 'none') {
+            const fromImpl = findTag(impl.toLowerCase() + rest, visited);
+            if (fromImpl) return fromImpl;
+          }
+        }
+      } else if (tagBase === 'playertag' || tagBase === 'npctag') {
+        return findTag('entitytag' + rest, visited);
       } else if (!tagBase.endsWith('tag')) {
-        secondarySearch = tagBase + 'tag' + cleaned.slice(dotIndex);
-      }
-      if (secondarySearch) {
-        return findTag(secondarySearch);
+        return findTag(tagBase + 'tag' + rest, visited);
       }
     }
     return null;
@@ -1094,19 +1254,22 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     const aID = escapeHtmlAttr(obj.cleanName);
     const aHref = '#' + encodeURIComponent(obj.cleanName);
 
+    const renderGuideRow = (guide?: string): string => {
+      if (!guide) return '';
+      // Only web links become clickable: a `javascript:` URL in a source comment must never run on the site.
+      const guideHtml = /^https?:\/\//i.test(guide)
+        ? `<a href="${escapeHtmlAttr(guide)}" target="_blank" rel="noopener noreferrer">${escapeForHTML(guide)}</a>`
+        : escapeForHTML(guide);
+      return tableLine('default', 'Related Guide Page', guideHtml, false);
+    };
+
     switch (obj.type) {
       case 'Command': {
         const cmd = obj as MetaCommandObject;
         const asyncInfo = getCommandAsyncStatus(cmd.name);
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr('- ' + cmd.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(cmd.name)}</span></a>`, false);
         html += tableLine('default', 'Async Status', `${asyncInfo.badgeHtml} <span class="badge-async-desc">${escapeForHTML(asyncInfo.descriptionText)}</span>`, false);
-        if (cmd.guide) {
-          // Only web links become clickable: a `javascript:` URL in a source comment must never run on the site.
-          const guideHtml = /^https?:\/\//i.test(cmd.guide)
-            ? `<a href="${escapeHtmlAttr(cmd.guide)}" target="_blank" rel="noopener noreferrer">${escapeForHTML(cmd.guide)}</a>`
-            : escapeForHTML(cmd.guide);
-          html += tableLine('default', 'Related Guide Page', guideHtml, false);
-        }
+        html += renderGuideRow(cmd.guide);
         html += tableLine('default', 'Syntax', htmlizeSyntax(cmd.syntax), false);
         html += tableLine('default', 'Short Description', cmd.short, true);
         html += tableLine('default', 'Full Description', cmd.description, true);
@@ -1122,6 +1285,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const tagAsync = getTagAsyncStatus(tag.cleanedName || tag.cleanName, tag.beforeDot, tag.afterDotCleaned, tag.sourceFile);
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(tag.tagFull)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(tag.tagFull)}</span></a>`, false);
         html += tableLine('default', 'Async Safety', `${tagAsync.badgeHtml} <span class="badge-async-desc">${escapeForHTML(tagAsync.descriptionText)}</span>`, false);
+        html += renderGuideRow(tag.guide);
         const returnBase = tag.returns ? tag.returns.split('(')[0] : '';
         html += tableLine('default tr-returns', 'Returns', `<a href="/Docs/ObjectTypes/${encodeURIComponent(returnBase.toLowerCase())}">${escapeForHTML(tag.returns)}</a>`, false);
         if (tag.mechanism) {
@@ -1144,6 +1308,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       case 'Event': {
         const evt = obj as MetaEventObject;
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr('on ' + evt.cleanName + ':')}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(evt.cleanName)}</span></a>`, false);
+        html += renderGuideRow(evt.guide);
         html += tableLine('secondary', 'Event Lines', evt.events.map(generateEventExplainer).join('\n<br>'), false);
         html += tableLine('default', 'Triggers', evt.triggers, true);
         for (const example of evt.examples) {
@@ -1162,7 +1327,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
           html += tableLine('default', 'Has Player', evt.player + " - this adds switches 'flagged:<flag name>' + 'permission:<node>', in addition to the '<player>' link.", true);
         }
         if (evt.npc) {
-          html += tableLine('default', 'Has NPC', evt.npc, true);
+          html += tableLine('default', 'Has NPC', evt.npc + " - this adds the 'assigned:<script>' switch, in addition to the '<npc>' link.", true);
         }
         if (evt.switches.length > 0) {
           html += tableLine('default', 'Switches', evt.switches.join('\n'), true);
@@ -1185,8 +1350,14 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       case 'Mechanism': {
         const mech = obj as MetaMechanismObject;
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(mech.mechName)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(mech.mechName)}</span></a>`, false);
+        html += renderGuideRow(mech.guide);
         html += tableLine('default', 'Object', `<a href="/Docs/ObjectTypes/${encodeURIComponent(mech.mechObject.toLowerCase())}">${escapeForHTML(mech.mechObject)}</a>`, false);
-        html += tableLine('default', 'Input', mech.input, true);
+        const inputBase = mech.input ? mech.input.split('(')[0].trim().toLowerCase() : '';
+        if (inputBase && objectTypes[inputBase]) {
+          html += tableLine('default', 'Input', `<a href="/Docs/ObjectTypes/${encodeURIComponent(inputBase)}">${escapeForHTML(mech.input)}</a>`, false);
+        } else {
+          html += tableLine('default', 'Input', mech.input, true);
+        }
         html += tableLine('default', 'Related Tags', htmlizeTags(mech.tags, tagLookup), false);
         html += tableLine('default', 'Description', mech.description, true);
         for (const example of mech.examples) {
@@ -1195,7 +1366,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         if (mech.examples.length === 0) {
           const example = generateMechanismExample(mech, objectTypes, createSeededRng('mech:' + mech.cleanName));
           if (example) {
-            const generatedWarning = 'title="This example is generated randomly based on the tag\'s format specification. Specific details such as item/entity type names may not actually be applicable to this tag."';
+            const generatedWarning = 'title="This example is generated randomly based on the mechanism\'s format specification. Specific details such as item/entity type names may not actually be applicable to this mechanism."';
             html += tableLine('default slightly_smaller_text', `<abbr ${generatedWarning}>Generated Example</abbr>`, highlight(example), false);
           }
         }
@@ -1211,7 +1382,13 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
           fullNameText = `<span class="doc_name">${escapeForHTML(act.name)}</span>`;
         }
         html += tableLine('primary', 'Action Lines', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(act.name + ':')}" class="doc-anchor-link">${fullNameText}</a>`, false);
+        html += renderGuideRow(act.guide);
         html += tableLine('default', 'Triggers', act.triggers, true);
+        if (act.examples) {
+          for (const example of act.examples) {
+            html += tableLine('default', 'Example', highlight(example), false);
+          }
+        }
         html += tableLine('default', 'Contexts', htmlizeTags(act.context, tagLookup), false);
         html += tableLine('default', 'Determine', act.determinations.join('\n'), true);
         break;
@@ -1220,6 +1397,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       case 'Language': {
         const lang = obj as MetaLanguageObject;
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(lang.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(lang.name)}</span></a>`, false);
+        html += renderGuideRow(lang.guide);
         html += tableLine('default', 'Description', lang.description, true);
         break;
       }
@@ -1230,6 +1408,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const linkObjType = (targetName: string) => `<a href="/Docs/ObjectTypes/${encodeURIComponent(targetName.toLowerCase())}">${escapeForHTML(targetName)}</a>`;
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(ot.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(ot.name)}</span></a>`, false);
         html += tableLine('default', 'Async Support', `${otAsync.badgeHtml} <span class="badge-async-desc">${escapeForHTML(otAsync.descriptionText)}</span>`, false);
+        html += renderGuideRow(ot.guide);
         const tCount = tagCountByType.get(ot.cleanName) || 0;
         const mCount = mechCountByType.get(ot.cleanName) || 0;
         if (tCount > 0 || mCount > 0) {
@@ -1248,6 +1427,9 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         }
         if (ot.implementsNames.length > 0) {
           html += tableLine('default', 'Implements', ot.implementsNames.map(linkObjType).join(', '), false);
+        }
+        if (ot.extendedBy && ot.extendedBy.length > 0) {
+          html += tableLine('default', 'Extended By', ot.extendedBy.map(linkObjType).join(', '), false);
         }
         html += tableLine('default', 'Identity Format', ot.format, true);
         html += tableLine('default', 'Description', ot.description, true);

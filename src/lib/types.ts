@@ -34,6 +34,7 @@ export interface BaseMetaObject {
   plugin?: string;
   sourceFile?: string;
   deprecated?: string;
+  guide?: string;
   rawValues?: Record<string, string[]>;
   searchHelper: SearchableHelpers;
   htmlContent: string;
@@ -103,6 +104,7 @@ export interface MetaActionObject extends BaseMetaObject {
   triggers: string;
   context: string[];
   determinations: string[];
+  examples?: string[];
 }
 
 export interface MetaLanguageObject extends BaseMetaObject {
