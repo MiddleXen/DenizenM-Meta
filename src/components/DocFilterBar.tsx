@@ -119,24 +119,35 @@ export function DocFilterBar({
         }
       }
 
-      setActiveCategories(toDefaultCategoryItems(categories));
+      const domCats: CategoryItem[] = [];
+      root.querySelectorAll<HTMLElement>('[data-category-chip]').forEach((chip) => {
+        const anchorId = chip.dataset.categoryChip || '';
+        const label = (chip.textContent || '').trim();
+        if (anchorId && label) domCats.push({ label, anchorId });
+      });
+      setActiveCategories(domCats.length > 0 ? domCats : toDefaultCategoryItems(categories));
       setFilteredCount(null);
       return;
     }
 
     let totalMatched = 0;
     const visibleCategories = new Set<string>();
+    const markVisibleCat = (catId: string) => {
+      if (!catId) return;
+      visibleCategories.add(catId);
+      const qMatch = /^(q\d+)-/.exec(catId);
+      if (qMatch) visibleCategories.add(qMatch[1]);
+    };
 
     if (restCtrl) {
       const headScope = root.querySelector('.doc-head') || root;
       const headNodes = headScope.querySelectorAll<HTMLElement>('.category_header_block, .doc-card');
-      let currentHeader: HTMLElement | null = null;
       let currentCatId = '';
       let currentHasMatch = false;
 
       const flushHeadHeader = () => {
-        if (currentHeader && currentHasMatch && currentCatId) {
-          visibleCategories.add(currentCatId);
+        if (currentHasMatch && currentCatId) {
+          markVisibleCat(currentCatId);
         }
       };
 
@@ -144,7 +155,6 @@ export function DocFilterBar({
         if (node.closest('.related-matches-body')) return;
         if (node.classList.contains('category_header_block')) {
           flushHeadHeader();
-          currentHeader = node;
           currentCatId = node.dataset.categoryHeader || '';
           currentHasMatch = false;
         } else if (node.classList.contains('doc-card')) {
@@ -160,7 +170,7 @@ export function DocFilterBar({
         for (const card of chunk.cards) {
           if (restCardMatches(card, asyncFilter, pluginFilter)) {
             totalMatched++;
-            if (card.catId) visibleCategories.add(card.catId);
+            markVisibleCat(card.catId);
           }
         }
       }
@@ -174,17 +184,12 @@ export function DocFilterBar({
     } else {
       // Fallback walk before rest chunks register (or on small sections without restUrl)
       const nodes = root.querySelectorAll<HTMLElement>('.category_header_block, .doc-card');
-      let currentHeader: HTMLElement | null = null;
+      let currentCatId = '';
       let currentHeaderHasMatch = false;
 
       const flushHeader = () => {
-        if (!currentHeader) return;
-        const catId = currentHeader.dataset.categoryHeader || '';
-        if (currentHeaderHasMatch) {
-          currentHeader.style.display = '';
-          if (catId) visibleCategories.add(catId);
-        } else {
-          currentHeader.style.display = 'none';
+        if (currentHeaderHasMatch && currentCatId) {
+          markVisibleCat(currentCatId);
         }
       };
 
@@ -192,7 +197,7 @@ export function DocFilterBar({
         if (node.closest('.related-matches-body')) return;
         if (node.classList.contains('category_header_block')) {
           flushHeader();
-          currentHeader = node;
+          currentCatId = node.dataset.categoryHeader || '';
           currentHeaderHasMatch = false;
         } else if (node.classList.contains('doc-card')) {
           if (cardMatches(node, asyncFilter, pluginFilter)) {
@@ -202,6 +207,11 @@ export function DocFilterBar({
         }
       });
       flushHeader();
+
+      root.querySelectorAll<HTMLElement>('.category_header_block').forEach((hdr) => {
+        const catId = hdr.dataset.categoryHeader || '';
+        hdr.style.display = visibleCategories.has(catId) ? '' : 'none';
+      });
     }
 
     // Sync category chips at top of page
@@ -332,15 +342,15 @@ export function DocFilterBar({
             <span className="inline-flex flex-wrap items-center justify-center text-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-2xs leading-snug max-w-full">
               <span>Showing</span>
               <strong className="text-[var(--accent-primary)] font-bold">
-                {filteredCount.toLocaleString()}
+                {filteredCount.toLocaleString('en-US')}
               </strong>
-              <span>filtered of {currentlyShown.toLocaleString()} {itemPlural}</span>
+              <span>filtered of {currentlyShown.toLocaleString('en-US')} {itemPlural}</span>
             </span>
           ) : isAll ? (
             <span className="inline-flex flex-wrap items-center justify-center text-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-2xs leading-snug max-w-full">
               <span>Showing all</span>
               <strong className="text-[var(--accent-primary)] font-bold">
-                {max.toLocaleString()}
+                {max.toLocaleString('en-US')}
               </strong>
               <span>{itemPlural}</span>
             </span>
@@ -348,21 +358,21 @@ export function DocFilterBar({
             <span className="inline-flex flex-wrap items-baseline justify-center text-center gap-x-1.5 gap-y-1 text-xs font-medium px-3 py-1.5 rounded-md bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-2xs leading-normal max-w-full">
               <span>Showing</span>
               <strong className="text-[var(--accent-primary)] font-bold">
-                {currentlyShown.toLocaleString()}
+                {currentlyShown.toLocaleString('en-US')}
               </strong>
               <span>results for</span>
               <span className="inline-block px-1.5 py-[1px] rounded bg-[var(--code-bg)] border border-[var(--code-border)] text-[var(--accent-primary)] font-mono text-[11px] leading-[1.35] break-all">
                 {searchText}
               </span>
-              <span>out of {max.toLocaleString()} {itemPlural}</span>
+              <span>out of {max.toLocaleString('en-US')} {itemPlural}</span>
             </span>
           ) : (
             <span className="inline-flex flex-wrap items-center justify-center text-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-2xs leading-snug max-w-full">
               <span>Showing</span>
               <strong className="text-[var(--accent-primary)] font-bold">
-                {currentlyShown.toLocaleString()}
+                {currentlyShown.toLocaleString('en-US')}
               </strong>
-              <span>results out of {max.toLocaleString()} {itemPlural}</span>
+              <span>results out of {max.toLocaleString('en-US')} {itemPlural}</span>
             </span>
           )}
         </div>
@@ -374,6 +384,7 @@ export function DocFilterBar({
               <div className="inline-flex flex-wrap items-center justify-center gap-1 p-1 rounded-xl bg-[var(--card-bg)] border border-[var(--table-border)] shadow-2xs max-w-full">
                 <button
                   type="button"
+                  aria-pressed={asyncFilter === ''}
                   onClick={() => setAsyncFilter('')}
                   className={`px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                     asyncFilter === ''
@@ -386,6 +397,7 @@ export function DocFilterBar({
                 {asyncCounts.safe > 0 && (
                   <button
                     type="button"
+                    aria-pressed={asyncFilter === 'safe'}
                     onClick={() => setAsyncFilter(asyncFilter === 'safe' ? '' : 'safe')}
                     className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                       asyncFilter === 'safe'
@@ -401,6 +413,7 @@ export function DocFilterBar({
                 {asyncCounts.defer > 0 && (
                   <button
                     type="button"
+                    aria-pressed={asyncFilter === 'defer'}
                     onClick={() => setAsyncFilter(asyncFilter === 'defer' ? '' : 'defer')}
                     className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                       asyncFilter === 'defer'
@@ -415,6 +428,7 @@ export function DocFilterBar({
                 {asyncCounts.main > 0 && (
                   <button
                     type="button"
+                    aria-pressed={asyncFilter === 'main'}
                     onClick={() => setAsyncFilter(asyncFilter === 'main' ? '' : 'main')}
                     className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                       asyncFilter === 'main'
@@ -429,6 +443,7 @@ export function DocFilterBar({
                 {asyncCounts.unverified > 0 && (
                   <button
                     type="button"
+                    aria-pressed={asyncFilter === 'unverified'}
                     onClick={() => setAsyncFilter(asyncFilter === 'unverified' ? '' : 'unverified')}
                     title="Addon entries DenizenM runs on the async thread, though the addon never declared them safe"
                     className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
@@ -451,6 +466,7 @@ export function DocFilterBar({
                 </span>
                 <button
                   type="button"
+                  aria-pressed={pluginFilter === ''}
                   onClick={() => setPluginFilter('')}
                   className={`px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                     pluginFilter === ''
@@ -464,6 +480,7 @@ export function DocFilterBar({
                   <button
                     key={opt.slug}
                     type="button"
+                    aria-pressed={pluginFilter === opt.slug}
                     onClick={() => setPluginFilter(pluginFilter === opt.slug ? '' : opt.slug)}
                     className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold leading-none border transition-colors cursor-pointer ${
                       pluginFilter === opt.slug
@@ -518,6 +535,7 @@ export function DocFilterBar({
                 {catQuery && (
                   <button
                     type="button"
+                    aria-label="Clear category filter"
                     onClick={() => setCatQuery('')}
                     className="text-[var(--text-muted)] hover:text-[var(--text-page)] cursor-pointer"
                   >
@@ -553,6 +571,7 @@ export function DocFilterBar({
             type="button"
             onClick={() => setCatOpen((v) => !v)}
             aria-label="Jump to category"
+            aria-expanded={catOpen}
             className="h-10.5 sm:h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[var(--card-bg)]/95 text-[var(--text-page)] border border-[var(--table-border)] hover:border-[var(--accent-border)] hover:text-[var(--accent-primary)] shadow-sm text-xs font-semibold transition-colors cursor-pointer"
           >
             <ListFilter className="w-3.5 h-3.5" />

@@ -1,4 +1,4 @@
-import { escapeForHTML, escapeQuickSimple, urlSafe } from './util';
+import { cleanTag, escapeForHTML, escapeQuickSimple, urlSafe } from './util';
 
 const CHAR_TAG_START = '\u0001';
 const CHAR_TAG_END = '\u0002';
@@ -467,11 +467,13 @@ export function parseLinksHelper(content: string): string {
   let prefix = '';
   let fixedLink = '';
 
+  const internalSlug = encodeURIComponent(linkTarget.trim().toLowerCase());
+
   switch (linkType) {
     case 'url':
       if (targetName.startsWith('https://')) {
         prefix = '<span title="External Link">&#x1f517;</span>';
-        fixedLink = `<a class="meta_link_anchor" href="${targetName}">${escapedName}</a>`;
+        fixedLink = `<a class="meta_link_anchor" href="${targetName}" target="_blank" rel="noopener noreferrer">${escapedName}</a>`;
       } else {
         prefix = '';
         fixedLink = 'Link Blocked';
@@ -479,35 +481,37 @@ export function parseLinksHelper(content: string): string {
       break;
     case 'command':
       prefix = 'Command:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Commands/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Commands/${internalSlug}">${escapedName}</a>`;
       break;
-    case 'tag':
+    case 'tag': {
       prefix = 'Tag:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Tags/${targetName}">${escapedName}</a>`;
+      const tagSlug = encodeURIComponent(cleanTag(linkTarget).trim().toLowerCase());
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Tags/${tagSlug}">${escapedName}</a>`;
       break;
+    }
     case 'event':
       prefix = 'Event:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Events/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Events/${internalSlug}">${escapedName}</a>`;
       break;
     case 'mechanism':
       prefix = 'Mechanism:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Mechanisms/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Mechanisms/${internalSlug}">${escapedName}</a>`;
       break;
     case 'action':
       prefix = 'Action:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Actions/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Actions/${internalSlug}">${escapedName}</a>`;
       break;
     case 'language':
       prefix = 'Language:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Languages/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Languages/${internalSlug}">${escapedName}</a>`;
       break;
     case 'objecttype':
       prefix = 'ObjectType:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/ObjectTypes/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/ObjectTypes/${internalSlug}">${escapedName}</a>`;
       break;
     case 'property':
       prefix = 'Property:';
-      fixedLink = `<a class="meta_link_anchor" href="/Docs/Mechanisms/${targetName}">${escapedName}</a>`;
+      fixedLink = `<a class="meta_link_anchor" href="/Docs/Mechanisms/${internalSlug}">${escapedName}</a>`;
       break;
     default:
       prefix = '';

@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import type { Metadata } from 'next';
 import { DOC_CARD_END, getMetaDocs, handleGlobalSearch, handleMetaPage } from './meta-store';
+import { getMatchQuality } from './meta-loader';
 import {
   getCommandAsyncStatus,
   getObjectTypeAsyncStatus,
@@ -13,9 +14,11 @@ import { FEATURES_STYLE_RE_SRC } from './card-height';
 import { hrefForSuggestion } from './suggestions';
 import {
   DocViewModel,
+  MetaActionObject,
   MetaDocsData,
   MetaEventObject,
   MetaMechanismObject,
+  MetaObjectTypeObject,
   MetaTagObject,
 } from './types';
 
@@ -33,7 +36,7 @@ const MAX_CACHE_ENTRIES = 120;
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
  */
-const REST_FORMAT = '10';
+const REST_FORMAT = '11';
 
 const LIST_START = '<div class="doc-list">';
 const LIST_END = '</div>';
@@ -93,12 +96,73 @@ function matchInheritedTags(tagList: MetaTagObject[], cleanId: string): MetaTagO
   return combined.length > 0 ? combined : null;
 }
 
+function findExactObjectType(docs: MetaDocsData, clean: string): MetaObjectTypeObject | undefined {
+  return docs.objectTypes[clean] || docs.objectTypes[clean + 'tag'];
+}
+
+function findExactMechanism(docs: MetaDocsData, clean: string): MetaMechanismObject | undefined {
+  if (docs.mechanisms[clean]) return docs.mechanisms[clean];
+  if (clean.includes('.')) {
+    const dotIdx = clean.indexOf('.');
+    const prefix = clean.slice(0, dotIdx);
+    const mechName = clean.slice(dotIdx + 1);
+    if (prefix && mechName) {
+      const directOt =
+        docs.objectTypes[prefix] || (!prefix.endsWith('tag') ? docs.objectTypes[prefix + 'tag'] : undefined);
+      if (directOt && docs.mechanisms[`${directOt.cleanName}.${mechName}`]) {
+        return docs.mechanisms[`${directOt.cleanName}.${mechName}`];
+      }
+      if (!prefix.endsWith('tag') && docs.mechanisms[`${prefix}tag.${mechName}`]) {
+        return docs.mechanisms[`${prefix}tag.${mechName}`];
+      }
+    }
+    const inherited = expandInheritedQueries(clean).map((t) => docs.mechanisms[t]).find(Boolean);
+    if (inherited) return inherited;
+    if (mechName) {
+      const byName = Object.values(docs.mechanisms).filter((m) => m.mechName.toLowerCase() === mechName);
+      if (byName.length === 1) return byName[0];
+    }
+    return undefined;
+  }
+  const exactBare = Object.values(docs.mechanisms).filter((m) => m.mechName.toLowerCase() === clean);
+  return exactBare.length === 1 ? exactBare[0] : undefined;
+}
+
+function findExactAction(docs: MetaDocsData, clean: string): MetaActionObject | undefined {
+  const actKey = normalizeScriptQuery(clean).strippedEvent;
+  return (
+    docs.actions[actKey] ||
+    docs.actions['on ' + actKey] ||
+    Object.values(docs.actions).find((a) => {
+      const candidates = a.cleanActions || (a.actions ? a.actions.map((s) => s.toLowerCase()) : []);
+      return candidates.some((ca) => ca === actKey || ca === 'on ' + actKey);
+    })
+  );
+}
+
+function findExactEvent(docs: MetaDocsData, clean: string): MetaEventObject | undefined {
+  const evtKey = normalizeScriptQuery(clean).strippedEvent;
+  if (!evtKey) return undefined;
+  const exact =
+    docs.events[evtKey] ||
+    Object.values(docs.events).find((e) => e.cleanEvents.some((ce) => ce === evtKey));
+  if (exact) return exact;
+
+  const prefixMatches = Object.values(docs.events).filter((e) =>
+    e.cleanEvents.some((ce) => ce.startsWith(evtKey + ' '))
+  );
+  return prefixMatches.length === 1 ? prefixMatches[0] : undefined;
+}
+
 function matchInheritedOrFallbackMechanisms(
   mechList: MetaMechanismObject[],
   cleanId: string,
-  current: MetaMechanismObject[]
+  current: MetaMechanismObject[],
+  exactMech?: MetaMechanismObject
 ): MetaMechanismObject[] | null {
-  if (!cleanId.includes('.')) return null;
+  if (!cleanId.includes('.')) {
+    return exactMech ? [exactMech] : null;
+  }
   const targets = expandInheritedQueries(cleanId);
   const out: MetaMechanismObject[] = [];
 
@@ -123,6 +187,9 @@ function matchInheritedOrFallbackMechanisms(
     }
   }
 
+  if (exactMech && !out.includes(exactMech)) {
+    out.unshift(exactMech);
+  }
   return out.length > 0 ? out : null;
 }
 
@@ -146,22 +213,42 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
     case 'Mechanisms': {
       const mechId = id ? id.trim().toLowerCase() : null;
       const mechList = Object.values(docs.mechanisms);
+      const exactMech = mechId ? findExactMechanism(docs, mechId) : undefined;
       const extra = (current: MetaMechanismObject[]): MetaMechanismObject[] | null => {
         if (!mechId) return null;
-        return matchInheritedOrFallbackMechanisms(mechList, mechId, current);
+        const fromInherit = matchInheritedOrFallbackMechanisms(mechList, mechId, current, exactMech) || [];
+        if (exactMech && exactMech.cleanName !== mechId) {
+          const otherMatches = mechList.filter((m) => m !== exactMech && !fromInherit.includes(m) && getMatchQuality(m.searchHelper, mechId) > 6);
+          const combined = [...fromInherit, ...otherMatches];
+          return combined.length > 0 ? combined : null;
+        }
+        return fromInherit.length > 0 ? fromInherit : null;
       };
-      return handleMetaPage(mechList, mechId, extra);
+      // Use exactMech.cleanName when resolved cleanly so handleMetaPage collapses to the single exact match
+      return handleMetaPage(mechList, exactMech ? exactMech.cleanName : mechId, extra);
     }
     case 'Actions': {
-      const actId = id ? normalizeScriptQuery(id).strippedEvent : null;
+      const clean = id ? id.trim().toLowerCase() : null;
+      const exactAct = clean ? findExactAction(docs, clean) : undefined;
+      const actId = exactAct ? exactAct.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
       return handleMetaPage(Object.values(docs.actions), actId);
     }
     case 'Languages':
       return handleMetaPage(Object.values(docs.languages), id);
-    case 'ObjectTypes':
-      return handleMetaPage(Object.values(docs.objectTypes), id);
+    case 'ObjectTypes': {
+      const clean = id ? id.trim().toLowerCase() : null;
+      const exactOt = clean ? findExactObjectType(docs, clean) : undefined;
+      if (exactOt && clean && exactOt.cleanName !== clean) {
+        const otList = Object.values(docs.objectTypes);
+        const related = otList.filter((o) => o !== exactOt && getMatchQuality(o.searchHelper, clean) > 6);
+        return handleMetaPage(otList, exactOt.cleanName, related.length > 0 ? () => related : undefined);
+      }
+      return handleMetaPage(Object.values(docs.objectTypes), clean);
+    }
     case 'Events': {
-      const evtId = id ? normalizeScriptQuery(id).strippedEvent : null;
+      const clean = id ? id.trim().toLowerCase() : null;
+      const exactEvt = clean ? findExactEvent(docs, clean) : undefined;
+      const evtId = exactEvt ? exactEvt.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
       const eventList = Object.values(docs.events);
       const extra = (current: MetaEventObject[]): MetaEventObject[] | null => {
         if (!evtId || current.some((e) => e.cleanName === evtId)) return null;
@@ -325,8 +412,8 @@ export async function buildDocPageMetadata(
     const title = `${sectionLabel} | DenizenM Meta Documentation`;
     const desc =
       kind === 'Search'
-        ? `Search across all ${count.toLocaleString()} DenizenM commands, tags, events, mechanisms, actions, languages, and object types.`
-        : `Browse all ${count.toLocaleString()} DenizenM ${sectionLabel.toLowerCase()} with syntax, async safety details, and script examples.`;
+        ? `Search across all ${count.toLocaleString('en-US')} DenizenM commands, tags, events, mechanisms, actions, languages, and object types.`
+        : `Browse all ${count.toLocaleString('en-US')} DenizenM ${sectionLabel.toLowerCase()} with syntax, async safety details, and script examples.`;
     return makeRichMeta(title, desc, `/Docs/${kind}`, kind !== 'Search');
   }
 
@@ -364,9 +451,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM tag ${tag.tagFull} documentation.`, hrefForSuggestion('Tag', tag.cleanName));
     }
   } else if (kind === 'Mechanisms') {
-    const mech =
-      docs.mechanisms[clean] ||
-      Object.values(docs.mechanisms).find((m) => m.mechName.toLowerCase() === clean);
+    const mech = findExactMechanism(docs, clean);
     if (mech) {
       const inputPart = mech.input ? ` (${mech.input})` : '';
       const title = `${mech.fullName}${inputPart} • Mechanism | DenizenM Meta`;
@@ -374,10 +459,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM mechanism ${mech.fullName} documentation.`, hrefForSuggestion('Mechanism', mech.cleanName));
     }
   } else if (kind === 'Events') {
-    const evtKey = normalizeScriptQuery(clean).strippedEvent;
-    const evt =
-      docs.events[evtKey] ||
-      Object.values(docs.events).find((e) => e.cleanEvents.some((ce) => ce === evtKey));
+    const evt = findExactEvent(docs, clean);
     if (evt) {
       const title = `on ${evt.cleanName} • Event | DenizenM Meta`;
       const desc = cleanPlainSummary(
@@ -386,7 +468,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM event '${evt.cleanName}' documentation.`, hrefForSuggestion('Event', evt.cleanName));
     }
   } else if (kind === 'ObjectTypes') {
-    const ot = docs.objectTypes[clean] || docs.objectTypes[clean + 'tag'];
+    const ot = findExactObjectType(docs, clean);
     if (ot) {
       const otAsync = getObjectTypeAsyncStatus(ot.typeName || ot.cleanName, ot.sourceFile);
       const asyncLabel = otAsync.isFullSafe
@@ -409,8 +491,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM language explanation: ${lang.name}.`, hrefForSuggestion('Language', lang.cleanName));
     }
   } else if (kind === 'Actions') {
-    const actKey = normalizeScriptQuery(clean).strippedEvent;
-    const act = docs.actions[actKey] || docs.actions['on ' + actKey];
+    const act = findExactAction(docs, clean);
     if (act) {
       const title = `${act.name} • NPC Action | DenizenM Meta`;
       const desc = cleanPlainSummary(act.triggers);

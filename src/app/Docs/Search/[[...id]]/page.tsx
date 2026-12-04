@@ -23,7 +23,7 @@ export default async function SearchPage({ params }: PageProps) {
       title="Global Meta Documentation Search"
       description={
         <>
-          Search across all {model.max.toLocaleString()} commands, tags, events, mechanisms, actions, languages, and object types.
+          Search across all {model.max.toLocaleString('en-US')} commands, tags, events, mechanisms, actions, languages, and object types.
         </>
       }
       searchPlaceholder="Search all meta documentation..."

@@ -579,11 +579,11 @@ export function handleGlobalSearch(allObjects: AnyMetaObject[], query: string | 
         lastQuality = match.quality;
         lastType = '';
         const qualityName = SEARCH_QUALITY_NAMES[match.quality] || 'Matched';
-        outText += `<div class="category_header_block"><h4 class="category_title mt-4 mb-2">${qualityName} Results</h4></div>`;
+        outText += `<div class="category_header_block" data-category-header="q${match.quality}"><h4 class="category_title mt-4 mb-2">${qualityName} Results</h4></div>`;
       }
       if (match.obj.type !== lastType) {
         lastType = match.obj.type;
-        outText += `<div class="category_header_block"><h4 class="category_title mt-3 mb-2">${lastType}</h4></div>`;
+        outText += `<div class="category_header_block" data-category-header="q${match.quality}-${lastType}"><h4 class="category_title mt-3 mb-2">${lastType}</h4></div>`;
       }
       outText += wrapDocCard(match.obj);
     }

@@ -37,6 +37,7 @@ import {
   setAsyncSafetyData,
 } from './async-safety';
 import { AsyncSafetyCollector, repoFromSourceUrl } from './async-safety-parser';
+import { setObjectInheritance } from './object-inheritance';
 import metaSources from '../../meta-sources.json';
 
 // Single list shared with the auto-deploy workflow (scripts/check-sources.mjs).
@@ -396,26 +397,46 @@ export function parseRawMetaBlocks(
     let curVal: string | null = null;
     let pairs: Array<[string, string]> = [];
 
+    const flushBlock = (allowStub: boolean) => {
+      if (curKey !== null && curVal !== null) {
+        pairs.push([curKey.toLowerCase(), curVal.trim()]);
+      }
+      // Discard incomplete shorthand stubs (e.g. "// <--[tag] // @attribute ... // ..." followed by Java code without "-->")
+      const isStubOnly =
+        !allowStub &&
+        pairs.length <= 1 &&
+        pairs.every(([k, v]) => (k === 'attribute' || k === 'name') && /(?:^|\n)\.{3}$/.test(v));
+      if (pairs.length > 0 && !isStubOnly) {
+        results.push({
+          type: metaType,
+          url: getCorrectURL(sourceUrl, entry.entryName, startLine),
+          pairs,
+        });
+      }
+      inMeta = false;
+      metaType = '';
+      pairs = [];
+      curKey = null;
+      curVal = null;
+    };
+
     for (let i = 0; i < lines.length; i++) {
       const rawLine = lines[i].replace(/\r/g, '');
       const trimmedStart = rawLine.trimStart();
-      if (!trimmedStart.startsWith('//')) continue;
+      if (!trimmedStart.startsWith('//')) {
+        // Keep blank lines inside multi-line comment blocks, but close/abort if actual Java code resumes.
+        if (inMeta && trimmedStart !== '') {
+          flushBlock(false);
+        }
+        continue;
+      }
       // Strip '//' or '// ', but PRESERVE all subsequent spaces (indentation)
-      let line = trimmedStart.length === 2 ? '' : (trimmedStart.startsWith('// ') ? trimmedStart.slice(3) : trimmedStart.slice(2));
+      const line = trimmedStart.length === 2 ? '' : (trimmedStart.startsWith('// ') ? trimmedStart.slice(3) : trimmedStart.slice(2));
 
       const trimmedLine = line.trim();
       if (trimmedLine.startsWith('<--[') && trimmedLine.endsWith(']')) {
         if (inMeta) {
-          if (curKey !== null && curVal !== null) {
-            pairs.push([curKey.toLowerCase(), curVal.trim()]);
-          }
-          if (pairs.length > 0) {
-            results.push({
-              type: metaType,
-              url: getCorrectURL(sourceUrl, entry.entryName, startLine),
-              pairs,
-            });
-          }
+          flushBlock(false);
         }
         inMeta = true;
         metaType = trimmedLine.slice(4, -1).toLowerCase();
@@ -425,41 +446,24 @@ export function parseRawMetaBlocks(
         curVal = null;
       } else if (inMeta) {
         if (trimmedLine === '-->') {
-          if (curKey !== null && curVal !== null) {
-            pairs.push([curKey.toLowerCase(), curVal.trim()]);
-          }
-          results.push({
-            type: metaType,
-            url: getCorrectURL(sourceUrl, entry.entryName, startLine),
-            pairs,
-          });
-          inMeta = false;
-          metaType = '';
-          curKey = null;
-          curVal = null;
+          flushBlock(true);
         } else if (trimmedLine.startsWith('@')) {
           if (curKey !== null && curVal !== null) {
             pairs.push([curKey.toLowerCase(), curVal.trim()]);
           }
-          const space = trimmedLine.indexOf(' ');
-          if (space === -1) {
+          const wsMatch = /[ \t]/.exec(trimmedLine);
+          if (!wsMatch) {
             curKey = trimmedLine.slice(1);
             curVal = '';
-            if (curKey === 'end_meta') {
-              inMeta = false;
-              results.push({
-                type: metaType,
-                url: getCorrectURL(sourceUrl, entry.entryName, startLine),
-                pairs,
-              });
-              curKey = null;
-              curVal = null;
+            if (curKey.toLowerCase() === 'end_meta') {
+              flushBlock(true);
             }
           } else {
-            curKey = trimmedLine.slice(1, space);
+            const wsIdx = wsMatch.index;
+            curKey = trimmedLine.slice(1, wsIdx);
             const keyToken = '@' + curKey;
             const keyIndex = line.indexOf(keyToken);
-            curVal = keyIndex !== -1 ? line.slice(keyIndex + keyToken.length + 1) : trimmedLine.slice(space + 1);
+            curVal = keyIndex !== -1 ? line.slice(keyIndex + keyToken.length + 1) : trimmedLine.slice(wsIdx + 1);
           }
         } else {
           if (curVal !== null) {
@@ -467,6 +471,10 @@ export function parseRawMetaBlocks(
           }
         }
       }
+    }
+
+    if (inMeta) {
+      flushBlock(true);
     }
   }
 
@@ -705,7 +713,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       deprecated: getFirst('deprecated') || undefined,
       guide: getFirst('guide') || undefined,
       sourceFile: block.url,
-      rawValues: Object.fromEntries(map.entries()),
+      rawValues: Object.fromEntries(Array.from(map.entries(), ([k, v]) => [k, [...v]])),
       searchHelper: { perfectMatches: [], synonyms: [], strongs: [], decents: [], backups: [] },
       htmlContent: '',
       groupingString: '',
@@ -753,7 +761,8 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const afterDotCleaned = clean.includes('.') ? clean.slice(clean.indexOf('.') + 1) : clean;
         const returns = getFirst('returns');
         const desc = getFirst('description');
-        const mech = getFirst('mechanism') || undefined;
+        const mechValues = getAll('mechanism').map((s) => s.trim()).filter(Boolean);
+        const mech = mechValues.length > 0 ? mechValues.join('\n') : undefined;
         const tagExamples = getAll('example');
         const parsedFormatParts = parseTagFormat(tagFull);
         const firstPart = parsedFormatParts.length === 1 ? parsedFormatParts[0] : parsedFormatParts[1];
@@ -1026,12 +1035,44 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
   // Apply <--[extension] blocks onto their target meta objects (mirrors SharpDenizenTools MetaExtension)
   const applyExtensionToObject = (target: AnyMetaObject, ext: (typeof extensions)[number]) => {
     const extMetaKeys = new Set(['name', 'target_type', 'target_name', 'include_existing']);
+    const isPropertyExt = ext.targetType.trim().toLowerCase() === 'property';
     const grouped = new Map<string, string[]>();
+    const clearedRawKeys = new Set<string>();
     for (const [k, v] of ext.pairs) {
       if (extMetaKeys.has(k)) continue;
       if (!grouped.has(k)) grouped.set(k, []);
       grouped.get(k)!.push(v);
+      const skipRawOnTarget =
+        isPropertyExt &&
+        ((target.type === 'Tag' && (k === 'mechanism' || k === 'mechanism-example')) ||
+          (target.type === 'Mechanism' && (k === 'tag' || k === 'tag-example')));
+      if (target.rawValues && !skipRawOnTarget) {
+        if (!ext.includeExisting && !clearedRawKeys.has(k)) {
+          clearedRawKeys.add(k);
+          target.rawValues[k] = [v];
+        } else {
+          if (!target.rawValues[k]) target.rawValues[k] = [];
+          else target.rawValues[k] = [...target.rawValues[k]];
+          target.rawValues[k].push(v);
+        }
+      }
     }
+
+    const clearedFields = new Set<string>();
+    const appendText = (field: string, cur: string | undefined, addition: string): string => {
+      if (!ext.includeExisting && !clearedFields.has(field)) {
+        clearedFields.add(field);
+        return addition;
+      }
+      return cur ? `${cur}\n\n${addition}` : addition;
+    };
+    const appendArray = (field: string, cur: string[], addition: string[]): string[] => {
+      if (!ext.includeExisting && !clearedFields.has(field)) {
+        clearedFields.add(field);
+        return [...addition];
+      }
+      return [...cur, ...addition];
+    };
 
     for (const [key, vals] of grouped.entries()) {
       const joined = vals.join('\n\n');
@@ -1043,7 +1084,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         continue;
       }
       if (key === 'warning') {
-        target.warnings = ext.includeExisting ? [...target.warnings, ...vals] : vals;
+        target.warnings = appendArray('warnings', target.warnings, vals);
         continue;
       }
       if (key === 'guide') {
@@ -1057,29 +1098,35 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
 
       if (target.type === 'Command') {
         const cmd = target as MetaCommandObject;
-        if (key === 'description') cmd.description = ext.includeExisting && cmd.description ? `${cmd.description}\n\n${joined}` : joined;
-        else if (key === 'tags') cmd.tags = ext.includeExisting ? [...cmd.tags, ...lines] : lines;
-        else if (key === 'usage') cmd.usages = ext.includeExisting ? [...cmd.usages, ...vals] : vals;
+        if (key === 'description') cmd.description = appendText('description', cmd.description, joined);
+        else if (key === 'short') cmd.short = appendText('short', cmd.short, joined);
+        else if (key === 'syntax') cmd.syntax = joined || cmd.syntax;
+        else if (key === 'tags') cmd.tags = appendArray('tags', cmd.tags, lines);
+        else if (key === 'usage') cmd.usages = appendArray('usages', cmd.usages, vals);
       } else if (target.type === 'Tag') {
         const tag = target as MetaTagObject;
-        if (key === 'description' || key === 'tag') tag.description = ext.includeExisting && tag.description ? `${tag.description}\n\n${joined}` : joined;
-        else if (key === 'example' || key === 'tag-example') tag.examples = ext.includeExisting ? [...tag.examples, ...vals] : vals;
+        if (key === 'description' || key === 'tag') tag.description = appendText('description', tag.description, joined);
+        else if (key === 'example' || key === 'tag-example') tag.examples = appendArray('examples', tag.examples, vals);
+        else if (key === 'returns' || (isPropertyExt && key === 'input')) tag.returns = vals[0] || tag.returns;
+        else if (key === 'mechanism' && !isPropertyExt) tag.mechanism = appendText('mechanism', tag.mechanism, lines.join('\n'));
       } else if (target.type === 'Mechanism') {
         const mech = target as MetaMechanismObject;
-        if (key === 'description' || key === 'mechanism') mech.description = ext.includeExisting && mech.description ? `${mech.description}\n\n${joined}` : joined;
-        else if (key === 'tags') mech.tags = ext.includeExisting ? [...mech.tags, ...lines] : lines;
-        else if (key === 'example' || key === 'mechanism-example') mech.examples = ext.includeExisting ? [...mech.examples, ...vals] : vals;
+        if (key === 'description' || key === 'mechanism') mech.description = appendText('description', mech.description, joined);
+        else if (key === 'tags') mech.tags = appendArray('tags', mech.tags, lines);
+        else if (key === 'example' || key === 'mechanism-example') mech.examples = appendArray('examples', mech.examples, vals);
+        else if (key === 'input') mech.input = vals[0] || mech.input;
       } else if (target.type === 'Event') {
         const evt = target as MetaEventObject;
-        if (key === 'triggers') evt.triggers = ext.includeExisting && evt.triggers ? `${evt.triggers}\n\n${joined}` : joined;
+        if (key === 'triggers') evt.triggers = appendText('triggers', evt.triggers, joined);
         else if (key === 'events') {
-          evt.events = ext.includeExisting ? [...evt.events, ...lines] : lines;
+          evt.events = appendArray('events', evt.events, lines);
           evt.cleanEvents = evt.events.map((s) => s.toLowerCase().replace(/[<>'()]/g, ''));
           evt.overlyCleanedEvents = evt.events.map((s) => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[<>'()]/g, '').trim());
-        } else if (key === 'context') evt.context = ext.includeExisting ? [...evt.context, ...lines] : lines;
-        else if (key === 'determine') evt.determinations = ext.includeExisting ? [...evt.determinations, ...lines] : lines;
+        } else if (key === 'context') evt.context = appendArray('context', evt.context, lines);
+        else if (key === 'determine') evt.determinations = appendArray('determinations', evt.determinations, lines);
         else if (key === 'switch') {
-          if (!ext.includeExisting) {
+          if (!ext.includeExisting && !clearedFields.has('switches')) {
+            clearedFields.add('switches');
             evt.switches = [];
             evt.switchNames = [];
           }
@@ -1087,22 +1134,28 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
             evt.switches.push(s);
             evt.switchNames.push(s.split(' ')[0].split(':')[0].toLowerCase());
           }
-        } else if (key === 'example') evt.examples = ext.includeExisting ? [...evt.examples, ...vals] : vals;
+        } else if (key === 'example') evt.examples = appendArray('examples', evt.examples, vals);
         else if (key === 'player') evt.player = joined;
         else if (key === 'npc') evt.npc = joined;
       } else if (target.type === 'Action') {
         const act = target as MetaActionObject;
-        if (key === 'triggers') act.triggers = ext.includeExisting && act.triggers ? `${act.triggers}\n\n${joined}` : joined;
-        else if (key === 'context') act.context = ext.includeExisting ? [...act.context, ...lines] : lines;
-        else if (key === 'determine') act.determinations = ext.includeExisting ? [...act.determinations, ...lines] : lines;
-        else if (key === 'example') act.examples = ext.includeExisting ? [...(act.examples || []), ...vals] : vals;
+        if (key === 'triggers') act.triggers = appendText('triggers', act.triggers, joined);
+        else if (key === 'context') act.context = appendArray('context', act.context, lines);
+        else if (key === 'determine') act.determinations = appendArray('determinations', act.determinations, lines);
+        else if (key === 'example') act.examples = appendArray('examples', act.examples || [], vals);
       } else if (target.type === 'Language') {
         const lang = target as MetaLanguageObject;
-        if (key === 'description') lang.description = ext.includeExisting && lang.description ? `${lang.description}\n\n${joined}` : joined;
+        if (key === 'description') lang.description = appendText('description', lang.description, joined);
       } else if (target.type === 'ObjectType') {
         const ot = target as MetaObjectTypeObject;
-        if (key === 'description') ot.description = ext.includeExisting && ot.description ? `${ot.description}\n\n${joined}` : joined;
-        else if (key === 'matchable') ot.matchable = ext.includeExisting && ot.matchable ? `${ot.matchable}\n\n${joined}` : joined;
+        if (key === 'description') ot.description = appendText('description', ot.description, joined);
+        else if (key === 'matchable') ot.matchable = appendText('matchable', ot.matchable, joined);
+        else if (key === 'base') ot.baseTypeName = vals[0] || ot.baseTypeName;
+        else if (key === 'implements') {
+          const extraImpl = vals.flatMap((s) => s.replace(/ /g, '').split(',')).filter(Boolean);
+          ot.implementsNames = Array.from(new Set(appendArray('implementsNames', ot.implementsNames, extraImpl)));
+        } else if (key === 'format') ot.format = vals[0] || ot.format;
+        else if (key === 'prefix') ot.prefix = (vals[0] || ot.prefix).toLowerCase();
       }
     }
   };
@@ -1115,22 +1168,36 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     } else if (tType === 'tag') {
       const tagKey = cleanTag(ext.targetName).toLowerCase();
       if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
-    } else if (tType === 'mechanism' && mechanisms[tName]) {
-      applyExtensionToObject(mechanisms[tName], ext);
+    } else if (tType === 'mechanism') {
+      const mechKey = tName.replace(/^<|>$/g, '');
+      if (mechanisms[mechKey]) applyExtensionToObject(mechanisms[mechKey], ext);
     } else if (tType === 'property') {
-      if (mechanisms[tName]) applyExtensionToObject(mechanisms[tName], ext);
-      if (tags[tName]) applyExtensionToObject(tags[tName], ext);
+      const mechKey = tName.replace(/^<|>$/g, '');
+      const tagKey = cleanTag(ext.targetName).toLowerCase();
+      let mechTarget = mechanisms[mechKey];
+      if (!mechTarget && tagKey) {
+        const candidates = Object.values(mechanisms).filter((m) => cleanTag(m.cleanName).toLowerCase() === tagKey);
+        if (candidates.length === 1) mechTarget = candidates[0];
+      }
+      if (mechTarget) applyExtensionToObject(mechTarget, ext);
+      if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
     } else if (tType === 'event') {
       const evtKey = tName.replace(/[<>'()]/g, '');
-      if (events[evtKey]) applyExtensionToObject(events[evtKey], ext);
-    } else if (tType === 'action' && actions[tName]) {
-      applyExtensionToObject(actions[tName], ext);
+      const evt = events[evtKey] || Object.values(events).find((e) => e.cleanEvents.includes(evtKey));
+      if (evt) applyExtensionToObject(evt, ext);
+    } else if (tType === 'action') {
+      const actKey = tName.replace(/^on\s+/, '');
+      const act = actions[tName] || actions[actKey] || actions['on ' + actKey];
+      if (act) applyExtensionToObject(act, ext);
     } else if (tType === 'language' && languages[tName]) {
       applyExtensionToObject(languages[tName], ext);
-    } else if (tType === 'objecttype' && objectTypes[tName]) {
-      applyExtensionToObject(objectTypes[tName], ext);
+    } else if (tType === 'objecttype') {
+      const ot = objectTypes[tName] || objectTypes[tName + 'tag'];
+      if (ot) applyExtensionToObject(ot, ext);
     }
   }
+
+  setObjectInheritance(objectTypes);
 
   // Link ObjectType reverse inheritance (`extendedBy` from `baseTypeName` and `implementsNames`)
   const extendedBySets = new Map<string, Set<string>>();
@@ -1286,10 +1353,23 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(tag.tagFull)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(tag.tagFull)}</span></a>`, false);
         html += tableLine('default', 'Async Safety', `${tagAsync.badgeHtml} <span class="badge-async-desc">${escapeForHTML(tagAsync.descriptionText)}</span>`, false);
         html += renderGuideRow(tag.guide);
-        const returnBase = tag.returns ? tag.returns.split('(')[0] : '';
-        html += tableLine('default tr-returns', 'Returns', `<a href="/Docs/ObjectTypes/${encodeURIComponent(returnBase.toLowerCase())}">${escapeForHTML(tag.returns)}</a>`, false);
+        if (tag.returns) {
+          const returnBase = tag.returns.split('(')[0].trim().toLowerCase();
+          if (returnBase && objectTypes[returnBase]) {
+            html += tableLine('default tr-returns', 'Returns', `<a href="/Docs/ObjectTypes/${encodeURIComponent(returnBase)}">${escapeForHTML(tag.returns)}</a>`, false);
+          } else {
+            html += tableLine('default tr-returns', 'Returns', tag.returns, true);
+          }
+        }
         if (tag.mechanism) {
-          html += tableLine('default', 'Mechanism', `<a href="/Docs/Mechanisms/${urlSafe(tag.mechanism)}">${escapeForHTML(tag.mechanism)}</a>`, false);
+          const mechLinks = tag.mechanism
+            .split(/[\n,]+/)
+            .map((m) => m.trim())
+            .filter(Boolean)
+            .map((m) => `<a href="/Docs/Mechanisms/${encodeURIComponent(m.toLowerCase())}">${escapeForHTML(m)}</a>`);
+          if (mechLinks.length > 0) {
+            html += tableLine('default', 'Mechanism', mechLinks.join('\n<br>'), false);
+          }
         }
         html += tableLine('default', 'Description', tag.description, true);
         for (const example of tag.examples) {
@@ -1560,6 +1640,11 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
   if (obj.type === 'Event' && !(obj as unknown as MetaEventObject).cleanEvents) {
     (obj as unknown as MetaEventObject).cleanEvents = [];
   }
+  if (obj.type === 'Action') {
+    const act = obj as unknown as MetaActionObject;
+    if (!act.actions) act.actions = [];
+    if (!act.cleanActions) act.cleanActions = act.actions.map((s) => s.toLowerCase());
+  }
   return obj;
 }
 
@@ -1570,6 +1655,7 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
 export function hydrateMetaDocs(raw: Partial<MetaDocsData>): MetaDocsData {
   // Runtime filters / page titles call the async helpers, so they must see the markings this file was built with.
   setAsyncSafetyData(raw.asyncSafety);
+  setObjectInheritance(raw.objectTypes);
   const commands = raw.commands || {};
   const tags = raw.tags || {};
   const events = raw.events || {};

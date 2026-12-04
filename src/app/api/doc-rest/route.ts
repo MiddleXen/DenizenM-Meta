@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { getDocModel, isDocKind, SplitDocModel } from '@/lib/doc-pages';
+import { normalizeID } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
@@ -57,7 +58,7 @@ function pickEncoding(acceptEncoding: string | null): Encoding | null {
 
 export async function GET(req: NextRequest) {
   const kind = req.nextUrl.searchParams.get('kind');
-  const id = req.nextUrl.searchParams.get('id') || null;
+  const id = normalizeID(req.nextUrl.searchParams.get('id'));
   if (!isDocKind(kind)) {
     return new Response('Unknown kind', { status: 400 });
   }

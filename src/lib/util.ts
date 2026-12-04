@@ -60,6 +60,12 @@ export function cleanTag(text: string): string {
   return cleaned;
 }
 
+export function normalizeID(id: string | null | undefined): string | null {
+  if (!id) return null;
+  // Typed with the Russian layout by mistake ("ыше" -> "sit"): the meta has no Cyrillic text to match.
+  return fixKeyboardLayout(id).toLowerCase();
+}
+
 export function fixID(id: string | null | undefined): string | null {
   if (!id) return null;
   let decoded: string;
@@ -68,6 +74,5 @@ export function fixID(id: string | null | undefined): string | null {
   } catch {
     decoded = id;
   }
-  // Typed with the Russian layout by mistake ("ыше" -> "sit"): the meta has no Cyrillic text to match.
-  return fixKeyboardLayout(decoded).toLowerCase().replace(/\+/g, " ").replace(/%2f/gi, "/");
+  return normalizeID(decoded.replace(/%2f/gi, "/"));
 }

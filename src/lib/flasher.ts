@@ -207,16 +207,23 @@ function flashAndScrollElement(flashable: HTMLElement, allowReset = true): void 
     hiddenParent.hidden = false;
   }
 
-  // If an active DocFilterBar filter currently hides this card/category, auto-reset the filter before scrolling.
+  // If an active DocFilterBar filter currently hides this card/category (or its .doc-rest-chunk), auto-reset before scrolling.
   if (allowReset) {
     const cardOrCat = (flashable.closest('.doc-card') || flashable.closest('.category_header_block')) as HTMLElement | null;
     if (cardOrCat && (getComputedStyle(cardOrCat).display === 'none' || cardOrCat.getClientRects().length === 0)) {
       window.dispatchEvent(new CustomEvent('agy:reset-doc-filters'));
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
+      let attempts = 0;
+      const waitUntilVisible = () => {
+        if (!flashable.isConnected) return;
+        if (cardOrCat.getClientRects().length > 0 && getComputedStyle(cardOrCat).display !== 'none') {
           flashAndScrollElement(flashable, false);
-        });
-      });
+          return;
+        }
+        if (attempts++ < 30) {
+          requestAnimationFrame(waitUntilVisible);
+        }
+      };
+      requestAnimationFrame(waitUntilVisible);
       return;
     }
   }

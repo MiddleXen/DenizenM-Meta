@@ -155,7 +155,7 @@ export default async function HomePage() {
 
         <p className="mt-4 text-base sm:text-lg text-[var(--text-muted)] max-w-2xl mx-auto leading-relaxed">
           Documentation reference covering over{' '}
-          <span className="font-semibold text-[var(--accent-primary)]">{totalCount.toLocaleString()}</span> commands,
+          <span className="font-semibold text-[var(--accent-primary)]">{totalCount.toLocaleString('en-US')}</span> commands,
           tags, events, mechanisms, object types, and addon meta.
         </p>
 
@@ -177,7 +177,7 @@ export default async function HomePage() {
             </p>
           </div>
           <span className="inline-flex items-center text-xs font-mono font-medium px-2.5 py-1 rounded-md bg-[var(--card-bg)] text-[var(--text-muted)] border border-[var(--table-border)] self-start sm:self-auto shadow-2xs">
-            {categories.length} Sections &bull; {totalCount.toLocaleString()} Entries
+            {categories.length} Sections &bull; {totalCount.toLocaleString('en-US')} Entries
           </span>
         </div>
 
@@ -200,7 +200,7 @@ export default async function HomePage() {
                         {cat.tag}
                       </span>
                       <span className="font-mono text-xs font-bold px-2 py-[3px] rounded-md bg-[var(--code-bg)] text-[var(--text-page)] inline-flex items-center justify-center leading-none">
-                        {cat.count.toLocaleString()}
+                        {cat.count.toLocaleString('en-US')}
                       </span>
                     </div>
                   </div>

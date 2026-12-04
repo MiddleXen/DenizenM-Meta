@@ -105,6 +105,9 @@ export function HomeSearch() {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((prev) => (prev > -1 ? prev - 1 : -1));
+    } else if (e.key === 'Tab') {
+      setIsOpen(false);
+      setActiveIndex(-1);
     } else if (e.key === 'Escape') {
       setIsOpen(false);
       setActiveIndex(-1);
@@ -139,6 +142,7 @@ export function HomeSearch() {
                 if (searchValue.trim()) setIsOpen(true);
               }}
               onKeyDown={handleKeyDown}
+              aria-label="Search commands, tags, events, mechanisms, and object types"
               placeholder="Search commands, tags, events..."
               className="flex-1 min-w-0 pl-3 pr-2 py-3.5 sm:py-4 rounded-2xl bg-transparent text-[var(--text-page)] placeholder-[var(--text-muted)] text-base focus:outline-none"
             />

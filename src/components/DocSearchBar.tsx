@@ -72,6 +72,9 @@ export function DocSearchBar({ basePath, placeholder, initialValue }: DocSearchB
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((prev) => (prev > -1 ? prev - 1 : -1));
+    } else if (e.key === 'Tab') {
+      setIsOpen(false);
+      setActiveIndex(-1);
     } else if (e.key === 'Escape') {
       setIsOpen(false);
       setActiveIndex(-1);
@@ -98,6 +101,7 @@ export function DocSearchBar({ basePath, placeholder, initialValue }: DocSearchB
           ref={inputRef}
           type="text"
           id="search_bar"
+          aria-label={placeholder}
           placeholder={placeholder}
           value={filterValue}
           autoComplete="off"

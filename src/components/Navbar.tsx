@@ -117,6 +117,9 @@ export function Navbar() {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSearchActiveIndex((prev) => (prev > -1 ? prev - 1 : -1));
+    } else if (e.key === 'Tab') {
+      setIsSearchOpen(false);
+      setSearchActiveIndex(-1);
     } else if (e.key === 'Escape') {
       setIsSearchOpen(false);
       setSearchActiveIndex(-1);
@@ -137,6 +140,9 @@ export function Navbar() {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setMobileActiveIndex((prev) => (prev > -1 ? prev - 1 : -1));
+    } else if (e.key === 'Tab') {
+      setMobileSearchOpen(false);
+      setMobileActiveIndex(-1);
     } else if (e.key === 'Escape') {
       setMobileSearchOpen(false);
       setMobileActiveIndex(-1);
@@ -200,6 +206,8 @@ export function Navbar() {
                 type="button"
                 onClick={() => setThemeMenuOpen(!themeMenuOpen)}
                 aria-label="Theme"
+                aria-expanded={themeMenuOpen}
+                aria-haspopup="menu"
                 title="Theme"
                 className={`px-2.5 lg:max-xl:px-2 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 leading-none transition-all cursor-pointer ${
                   themeMenuOpen
@@ -317,6 +325,7 @@ export function Navbar() {
                 <input
                   ref={desktopInputRef}
                   type="text"
+                  aria-label="Search all meta documentation"
                   placeholder="Search meta..."
                   value={searchValue}
                   autoComplete="off"
@@ -424,6 +433,7 @@ export function Navbar() {
                 <input
                   ref={mobileInputRef}
                   type="text"
+                  aria-label="Search all meta documentation"
                   placeholder="Search all meta documentation..."
                   value={searchValue}
                   autoComplete="off"
