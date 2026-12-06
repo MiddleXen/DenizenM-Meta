@@ -1,6 +1,7 @@
 import { Metadata } from 'next';
 import Link from 'next/link';
 import { getMetaDocs } from '@/lib/meta-store';
+import { getMetaStatus } from '@/lib/meta-status';
 import {
   Terminal,
   Code2,
@@ -44,14 +45,28 @@ function GithubIcon({ className = 'w-5 h-5' }: { className?: string }) {
 }
 
 export default async function HomePage() {
-  const docs = await getMetaDocs();
+  const status = await getMetaStatus();
+  let counts = status?.counts;
+  if (!counts) {
+    const docs = await getMetaDocs();
+    counts = {
+      commands: Object.keys(docs.commands).length,
+      tags: Object.keys(docs.tags).length,
+      events: Object.keys(docs.events).length,
+      mechanisms: Object.keys(docs.mechanisms).length,
+      actions: Object.keys(docs.actions).length,
+      languages: Object.keys(docs.languages).length,
+      objectTypes: Object.keys(docs.objectTypes).length,
+      total: docs.allObjects.length,
+    };
+  }
 
   const categories = [
     {
       href: '/Docs/Commands',
       name: 'Commands',
       tag: 'CMD',
-      count: Object.keys(docs.commands).length,
+      count: counts.commands,
       icon: Terminal,
       color: 'emerald',
       iconBoxStyle: 'bg-emerald-500/10 text-emerald-500 dark:text-[#00bc8c] group-hover:bg-emerald-500/[0.16]',
@@ -64,7 +79,7 @@ export default async function HomePage() {
       href: '/Docs/Tags',
       name: 'Tags',
       tag: 'TAG',
-      count: Object.keys(docs.tags).length,
+      count: counts.tags,
       icon: Code2,
       color: 'sky',
       iconBoxStyle: 'bg-sky-500/10 text-sky-500 dark:text-sky-400 group-hover:bg-sky-500/[0.16]',
@@ -77,7 +92,7 @@ export default async function HomePage() {
       href: '/Docs/ObjectTypes',
       name: 'Object Types',
       tag: 'TYPE',
-      count: Object.keys(docs.objectTypes).length,
+      count: counts.objectTypes,
       icon: Boxes,
       color: 'violet',
       iconBoxStyle: 'bg-violet-500/10 text-violet-500 dark:text-violet-400 group-hover:bg-violet-500/[0.16]',
@@ -90,7 +105,7 @@ export default async function HomePage() {
       href: '/Docs/Mechanisms',
       name: 'Mechanisms',
       tag: 'MECH',
-      count: Object.keys(docs.mechanisms).length,
+      count: counts.mechanisms,
       icon: Sliders,
       color: 'amber',
       iconBoxStyle: 'bg-amber-500/10 text-amber-500 dark:text-amber-400 group-hover:bg-amber-500/[0.16]',
@@ -103,7 +118,7 @@ export default async function HomePage() {
       href: '/Docs/Events',
       name: 'Events',
       tag: 'EVENT',
-      count: Object.keys(docs.events).length,
+      count: counts.events,
       icon: Zap,
       color: 'rose',
       iconBoxStyle: 'bg-rose-500/10 text-rose-500 dark:text-rose-400 group-hover:bg-rose-500/[0.16]',
@@ -116,7 +131,7 @@ export default async function HomePage() {
       href: '/Docs/Languages',
       name: 'Languages',
       tag: 'LANG',
-      count: Object.keys(docs.languages).length,
+      count: counts.languages,
       icon: Globe,
       color: 'blue',
       iconBoxStyle: 'bg-blue-500/10 text-blue-500 dark:text-blue-400 group-hover:bg-blue-500/[0.16]',
@@ -129,7 +144,7 @@ export default async function HomePage() {
       href: '/Docs/Actions',
       name: 'NPC Actions',
       tag: 'NPC',
-      count: Object.keys(docs.actions).length,
+      count: counts.actions,
       icon: Bot,
       color: 'teal',
       iconBoxStyle: 'bg-teal-500/10 text-teal-500 dark:text-teal-400 group-hover:bg-teal-500/[0.16]',
@@ -140,7 +155,7 @@ export default async function HomePage() {
     },
   ];
 
-  const totalCount = docs.allObjects.length;
+  const totalCount = counts.total;
 
   return (
     <div className="w-full">

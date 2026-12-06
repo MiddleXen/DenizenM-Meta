@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import type { Changelog } from '@/lib/changelog-types';
 
@@ -69,12 +71,17 @@ export async function GET(req: NextRequest) {
 
   let changelog: Changelog;
   try {
-    const res = await fetch(`${req.nextUrl.origin}/data/changelog.json`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    changelog = (await res.json()) as Changelog;
+    const localPath = path.join(process.cwd(), 'public', 'data', 'changelog.json');
+    try {
+      changelog = JSON.parse(await fsp.readFile(localPath, 'utf8')) as Changelog;
+    } catch {
+      const res = await fetch(`${req.nextUrl.origin}/data/changelog.json`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      changelog = (await res.json()) as Changelog;
+    }
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: `Could not read this deployment's changelog.json: ${(err as Error).message}` },

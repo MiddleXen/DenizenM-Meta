@@ -156,6 +156,12 @@ export function Navbar() {
   };
 
   const lowerPath = pathname.toLowerCase();
+  const isNavLinkActive = (href: string) => {
+    const target = href.toLowerCase();
+    if (lowerPath.startsWith(target)) return true;
+    if (target === '/docs/objecttypes' && lowerPath.startsWith('/docs/object-types')) return true;
+    return false;
+  };
 
   return (
     <>
@@ -186,7 +192,7 @@ export function Navbar() {
           {/* Desktop Nav Links */}
           <nav className="hidden lg:flex flex-shrink-0 items-center gap-1 lg:max-xl:gap-0">
             {NAV_LINKS.map((link) => {
-              const isActive = lowerPath.startsWith(link.href.toLowerCase());
+              const isActive = isNavLinkActive(link.href);
               return (
                 <Link
                   key={link.href}
@@ -349,6 +355,7 @@ export function Navbar() {
                 {searchValue && (
                   <button
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       setSearchValue('');
                       setIsSearchOpen(false);
@@ -487,7 +494,7 @@ export function Navbar() {
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {NAV_LINKS.map((link) => {
-                  const isActive = lowerPath.startsWith(link.href.toLowerCase());
+                  const isActive = isNavLinkActive(link.href);
                   return (
                     <Link
                       key={link.href}

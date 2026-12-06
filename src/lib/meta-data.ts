@@ -108,6 +108,43 @@ function randomPick<T>(arr: T[], rng: () => number = Math.random): T {
   return arr[Math.floor(rng() * arr.length)];
 }
 
+/** Fast parser for simple `key:\n- item` lists like minecraft.fds; returns null on complex YAML so js-yaml handles it. */
+function parseSimpleFdsLists(content: string): Record<string, string[]> | null {
+  const out: Record<string, string[]> = {};
+  let current: string[] | null = null;
+  let pos = 0;
+  const len = content.length;
+  while (pos < len) {
+    let end = content.indexOf('\n', pos);
+    if (end === -1) end = len;
+    let lineEnd = end;
+    if (lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13) lineEnd--;
+    if (lineEnd > pos) {
+      const first = content.charCodeAt(pos);
+      if (first === 35 /* # */) {
+        // comment line
+      } else if (first === 45 /* - */ && pos + 1 < lineEnd && content.charCodeAt(pos + 1) === 32) {
+        if (!current) return null;
+        const val = content.slice(pos + 2, lineEnd).trim();
+        if (!val || val.startsWith('"') || val.startsWith("'") || val.startsWith('[') || val.startsWith('{')) {
+          return null;
+        }
+        current.push(val);
+      } else if (content.charCodeAt(lineEnd - 1) === 58 /* : */ && first !== 32 && first !== 9) {
+        const key = content.slice(pos, lineEnd - 1).trim();
+        if (!key) return null;
+        current = [];
+        out[key.toLowerCase()] = current;
+      } else {
+        const trimmed = content.slice(pos, lineEnd).trim();
+        if (trimmed) return null;
+      }
+    }
+    pos = end + 1;
+  }
+  return out;
+}
+
 export function loadExtraData(): ExtraDataSets {
   if (cachedExtraData) {
     return cachedExtraData;
@@ -118,7 +155,7 @@ export function loadExtraData(): ExtraDataSets {
   try {
     if (fs.existsSync(fdsPath)) {
       const content = fs.readFileSync(fdsPath, 'utf8');
-      raw = (load(content) as Record<string, string[]>) || {};
+      raw = parseSimpleFdsLists(content) || ((load(content) as Record<string, string[]>) || {});
     }
   } catch (err) {
     console.error('Failed to load minecraft.fds:', err);
@@ -399,19 +436,25 @@ export function matchEventPattern(eventLine: string, rawQuery: string): number {
 
   // Strip event switches containing `:` (e.g. `flagged:vip`, `in:spawn`)
   const qWords = cleaned.split(/\s+/).filter((w) => w.length > 0 && !w.includes(':'));
-  if (qWords.length < 2) return 0;
+  if (qWords.length < 2 || qWords.length > 64) return 0;
 
   const segments = parseEventLineSegments(eventLine.toLowerCase().trim());
   if (segments.length === 0) return 0;
 
   const validators = getEventValidators();
+  const qStride = qWords.length + 1;
+  let maxSegToks = 1;
+  for (let i = 0; i < segments.length; i++) {
+    if (segments[i].tokens.length > maxSegToks) maxSegToks = segments[i].tokens.length;
+  }
+  const tokStride = maxSegToks + 1;
   const memo = new Map<number, number>();
 
   const solve = (segIdx: number, tokIdx: number, qIdx: number): number => {
     if (segIdx === segments.length) {
       return qIdx === qWords.length ? 10 : 0;
     }
-    const key = (segIdx << 16) | (tokIdx << 8) | qIdx;
+    const key = (segIdx * tokStride + tokIdx) * qStride + qIdx;
     const prev = memo.get(key);
     if (prev !== undefined) return prev;
 

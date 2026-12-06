@@ -59,9 +59,13 @@ export function DocPageLayout({
         />
       </div>
 
-      <div id={containerId} className="w-full max-w-[1550px] mx-auto px-2 sm:px-4 relative z-0">
+      <div
+        id={containerId}
+        data-related-rest-url={restUrl && model.restIsRelated ? restUrl : undefined}
+        className="w-full max-w-[1550px] mx-auto px-2 sm:px-4 relative z-0"
+      >
         <div className="doc-head" dangerouslySetInnerHTML={{ __html: model.headHtml }} />
-        {restUrl && (
+        {restUrl && !model.restIsRelated && (
           <DocRestLoader
             key={restUrl}
             url={restUrl}

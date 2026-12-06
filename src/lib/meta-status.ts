@@ -18,6 +18,7 @@ export async function getMetaStatus(): Promise<MetaStatus | null> {
       contentUpdatedAt: log.contentUpdatedAt,
       latestUpdateAt: log.updates?.[0]?.at,
       sources: log.sources || [],
+      counts: log.counts,
     };
   } catch {
     value = null;

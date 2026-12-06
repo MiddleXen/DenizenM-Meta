@@ -30,7 +30,7 @@ function compress(model: SplitDocModel, encoding: Encoding): Promise<Buffer> {
         ? brotli(input, {
             params: {
               [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-              [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
               [zlib.constants.BROTLI_PARAM_SIZE_HINT]: input.length,
             },
           })
@@ -62,11 +62,14 @@ export async function GET(req: NextRequest) {
   if (!isDocKind(kind)) {
     return new Response('Unknown kind', { status: 400 });
   }
+  const hasVersion = Boolean(req.nextUrl.searchParams.get('v'));
   const model = await getDocModel(kind, id);
   const headers: Record<string, string> = {
     'Content-Type': 'text/html; charset=utf-8',
-    // URL contains the meta version (`v`) and format (`f`), so it is safe to cache aggressively in the browser.
-    'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',
+    // When versioned (`v` + `f`), the response is immutable for that build, so CDN & browsers can cache it aggressively.
+    'Cache-Control': hasVersion
+      ? 'public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400, immutable'
+      : 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400',
     Vary: 'Accept-Encoding',
   };
 

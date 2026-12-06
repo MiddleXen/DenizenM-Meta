@@ -125,13 +125,16 @@ export async function GET(req: NextRequest) {
   let types: Set<SuggestionType> | null = null;
   const typeParam = params.get('type');
   if (typeParam) {
-    types = new Set();
-    for (const raw of typeParam.split(',')) {
-      const t = TYPE_ALIASES[raw.trim().toLowerCase()];
-      if (!t) {
-        return NextResponse.json(usage(origin, `Unknown type '${raw.trim()}'.`), { status: 400, headers: CORS_HEADERS });
+    const parts = typeParam.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) {
+      types = new Set();
+      for (const raw of parts) {
+        const t = TYPE_ALIASES[raw.toLowerCase()];
+        if (!t) {
+          return NextResponse.json(usage(origin, `Unknown type '${raw}'.`), { status: 400, headers: CORS_HEADERS });
+        }
+        types.add(t);
       }
-      types.add(t);
     }
   }
 
@@ -139,8 +142,20 @@ export async function GET(req: NextRequest) {
   const limit = Number.isFinite(limitRaw) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(limitRaw))) : DEFAULT_LIMIT;
 
   const docs = await getMetaDocs();
-  let matches = searchAllObjects(docs.allObjects, q);
-  if (types) matches = matches.filter((m) => types!.has(m.obj.type as SuggestionType));
+  let pool: AnyMetaObject[];
+  if (!types) {
+    pool = docs.allObjects;
+  } else {
+    pool = [];
+    if (types.has('Command')) pool.push(...Object.values(docs.commands));
+    if (types.has('Tag')) pool.push(...Object.values(docs.tags));
+    if (types.has('Event')) pool.push(...Object.values(docs.events));
+    if (types.has('Mechanism')) pool.push(...Object.values(docs.mechanisms));
+    if (types.has('Action')) pool.push(...Object.values(docs.actions));
+    if (types.has('Language')) pool.push(...Object.values(docs.languages));
+    if (types.has('ObjectType')) pool.push(...Object.values(docs.objectTypes));
+  }
+  const matches = searchAllObjects(pool, q);
 
   return NextResponse.json(
     {

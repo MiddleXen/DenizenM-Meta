@@ -58,20 +58,26 @@ export function ThemeProvider({
   }, []);
 
   useEffect(() => {
+    let resolved: Theme = initialTheme;
     try {
       const match = document.cookie.match(/(?:^|; )cookie_theme=([^;]*)/);
       const cookieTheme = match ? decodeURIComponent(match[1]) : null;
       if (cookieTheme === 'dark' || cookieTheme === 'black' || cookieTheme === 'graphite' || cookieTheme === 'light') {
-        applyTheme(cookieTheme as Theme);
-        return;
-      }
-      const saved = localStorage.getItem('theme') as Theme | null;
-      if (saved === 'dark' || saved === 'black' || saved === 'graphite' || saved === 'light') {
-        applyTheme(saved);
-        return;
+        resolved = cookieTheme;
+      } else {
+        const saved = localStorage.getItem('theme') as Theme | null;
+        if (saved === 'dark' || saved === 'black' || saved === 'graphite' || saved === 'light') {
+          resolved = saved;
+        }
       }
     } catch (_) {}
-    applyTheme(initialTheme);
+
+    const root = document.documentElement;
+    if (resolved === initialTheme && root.getAttribute('data-theme') === resolved) {
+      root.style.colorScheme = resolved === 'light' ? 'light' : 'dark';
+      return;
+    }
+    applyTheme(resolved);
   }, [applyTheme, initialTheme]);
 
   const toggleTheme = useCallback(() => {

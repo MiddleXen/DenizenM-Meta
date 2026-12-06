@@ -15,6 +15,8 @@ declare global {
 const NAVBAR_OFFSET = 72;
 let scrollToken = 0;
 let pendingFlashId: string | null = null;
+let lastFlashedId: string | null = null;
+let autoflashTimer: ReturnType<typeof setTimeout> | null = null;
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -41,26 +43,35 @@ export function resolveAnchorElement(rawId: string): HTMLElement | null {
   if (!rawId || typeof document === 'undefined') return null;
   const decoded = safeDecode(rawId);
   const encoded = encodeURIComponent(decoded);
+  const decodedLow = decoded.toLowerCase();
+  const encodedLow = encodeURIComponent(decodedLow);
 
-  const findInDom = (): HTMLElement | null =>
-    document.getElementById(rawId) ||
-    document.getElementById(decoded) ||
-    document.getElementById(encoded) ||
-    document.getElementById(`category-${decoded}`) ||
-    document.getElementById(`category-${encoded}`);
+  const candidates = Array.from(
+    new Set([
+      rawId,
+      decoded,
+      encoded,
+      decodedLow,
+      encodedLow,
+      `category-${decoded}`,
+      `category-${encoded}`,
+      `category-${decodedLow}`,
+      `category-${encodedLow}`,
+    ])
+  );
+
+  const findInDom = (): HTMLElement | null => {
+    for (const id of candidates) {
+      const el = document.getElementById(id);
+      if (el) return el;
+    }
+    return null;
+  };
 
   const found = findInDom();
   if (found) return found;
 
-  if (
-    ensureAnyRestAnchorMounted(
-      rawId,
-      decoded,
-      encoded,
-      `category-${decoded}`,
-      `category-${encoded}`
-    )
-  ) {
+  if (ensureAnyRestAnchorMounted(...candidates)) {
     return findInDom();
   }
   return null;
@@ -248,6 +259,11 @@ export function doFlashFor(
   if (!elementId || typeof document === 'undefined') return;
   const decoded = safeDecode(elementId);
 
+  if (autoflashTimer) {
+    clearTimeout(autoflashTimer);
+    autoflashTimer = null;
+  }
+
   // Always update URL hash immediately so even deferred DocRestLoader chunks know where to jump.
   if (updateHash && window.history && window.history.pushState) {
     const cleanHash = '#' + encodeURIComponent(decoded);
@@ -264,6 +280,7 @@ export function doFlashFor(
   }
 
   pendingFlashId = null;
+  lastFlashedId = decoded;
   flashAndScrollElement(flashable);
 }
 
@@ -273,21 +290,30 @@ export function doFlashFor(
  */
 export function tryFlushPendingFlash(): boolean {
   if (typeof window === 'undefined') return false;
-  const candidate =
-    pendingFlashId ||
-    (window.location.hash.length > 1 ? safeDecode(window.location.hash.slice(1)) : null);
+  const hashCandidate = window.location.hash.length > 1 ? safeDecode(window.location.hash.slice(1)) : null;
+  const candidate = pendingFlashId || (hashCandidate && hashCandidate !== lastFlashedId ? hashCandidate : null);
   if (!candidate) return false;
 
   const el = resolveAnchorElement(candidate);
   if (!el) return false;
 
+  if (autoflashTimer) {
+    clearTimeout(autoflashTimer);
+    autoflashTimer = null;
+  }
   pendingFlashId = null;
+  lastFlashedId = candidate;
   flashAndScrollElement(el);
   return true;
 }
 
 export function clearPendingFlash(): void {
   pendingFlashId = null;
+  lastFlashedId = null;
+  if (autoflashTimer) {
+    clearTimeout(autoflashTimer);
+    autoflashTimer = null;
+  }
 }
 
 export function autoflash(): void {
@@ -295,7 +321,10 @@ export function autoflash(): void {
   const hash = window.location.hash;
   if (!hash || hash.length < 2) return;
   const targetId = safeDecode(hash.substring(1));
-  setTimeout(() => {
+  if (autoflashTimer) clearTimeout(autoflashTimer);
+  autoflashTimer = setTimeout(() => {
+    autoflashTimer = null;
+    if (lastFlashedId === targetId && !pendingFlashId) return;
     doFlashFor(targetId, undefined, false);
   }, 60);
 }
@@ -306,15 +335,24 @@ export function initFlasher(): () => void {
   window.doFlashFor = doFlashFor;
   window.autoflash = autoflash;
 
+  const onHashChange = () => {
+    lastFlashedId = null;
+    autoflash();
+  };
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', autoflash, { once: true });
   } else {
     autoflash();
   }
 
-  window.addEventListener('hashchange', autoflash);
+  window.addEventListener('hashchange', onHashChange);
 
   return () => {
-    window.removeEventListener('hashchange', autoflash);
+    window.removeEventListener('hashchange', onHashChange);
+    if (autoflashTimer) {
+      clearTimeout(autoflashTimer);
+      autoflashTimer = null;
+    }
   };
 }

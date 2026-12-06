@@ -21,18 +21,36 @@ interface SearchAutocompleteProps {
 
 let memorySuggestions: SearchSuggestion[] | null = null;
 let fetchPromise: Promise<SearchSuggestion[]> | null = null;
+let suggestionsVersion = '';
+let loadedVersion = '';
+
+export function setSuggestionsVersion(version?: string | null): void {
+  const clean = version ? String(version).replace(/\W/g, '') : '';
+  if (clean && clean !== suggestionsVersion) {
+    suggestionsVersion = clean;
+    if (loadedVersion && loadedVersion !== clean) {
+      memorySuggestions = null;
+      fetchPromise = null;
+    }
+  }
+}
 
 async function getSuggestionsData(): Promise<SearchSuggestion[]> {
   if (memorySuggestions) return memorySuggestions;
   if (fetchPromise) return fetchPromise;
 
+  const ver = suggestionsVersion;
+  const url = ver ? `/data/search-suggestions.json?v=${encodeURIComponent(ver)}` : '/data/search-suggestions.json';
+  const cacheMode: RequestCache = ver ? 'force-cache' : 'no-cache';
+
   fetchPromise = (async () => {
     try {
-      const res = await fetch('/data/search-suggestions.json', { cache: 'force-cache' });
+      const res = await fetch(url, { cache: cacheMode });
       if (res.ok) {
         const raw = await res.json();
         const data = parseSuggestionsPayload(raw);
         memorySuggestions = data;
+        loadedVersion = ver;
         return data;
       }
     } catch (e) {

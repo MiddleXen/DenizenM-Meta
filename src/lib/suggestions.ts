@@ -5,6 +5,7 @@ import {
   getObjectTypeAsyncStatus,
 } from './async-safety';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
+import { stripMetaLinksToText } from './util';
 
 export type SuggestionType = 'Command' | 'Tag' | 'Event' | 'Mechanism' | 'Action' | 'Language' | 'ObjectType';
 
@@ -111,16 +112,19 @@ export function buildSuggestionsFromDocs(docs: MetaDocsData): SearchSuggestion[]
     const href = hrefForSuggestion(type, obj.cleanName);
 
     const rawDesc =
-      obj.rawValues?.description?.[0] ||
-      (obj as { short?: string; description?: string; triggers?: string }).short ||
-      (obj as { description?: string }).description ||
-      (obj as { triggers?: string }).triggers ||
-      '';
-    const firstDesc = rawDesc
-      .replace(/\r/g, '')
-      .split('\n')[0]
-      .replace(/<@link[^>]*>/g, '')
-      .replace(/<[^>]+>/g, '')
+      obj.type === 'Command'
+        ? (obj as { short?: string; description?: string }).short ||
+          (obj as { description?: string }).description ||
+          obj.rawValues?.description?.[0] ||
+          ''
+        : (obj as { description?: string }).description ||
+          obj.rawValues?.description?.[0] ||
+          (obj as { short?: string }).short ||
+          (obj as { triggers?: string }).triggers ||
+          '';
+    const firstDesc = stripMetaLinksToText(rawDesc.replace(/\r/g, '').split('\n')[0])
+      .replace(/<\/?code>/gi, '')
+      .replace(/\s+/g, ' ')
       .trim();
 
     const keywords = [...(obj.synonyms || [])];
@@ -301,8 +305,15 @@ export function filterSuggestions(
 
   const catLow = categoryFilter ? categoryFilter.toLowerCase() : null;
   const words = q.split(/\s+/).filter(Boolean);
-  const eventWords = words.filter((w) => !w.includes(':'));
+  const wordCount = words.length;
+  const eventWords = wordCount >= 2 ? words.filter((w) => !w.includes(':')) : words;
   const inheritedTargets = q.includes('.') ? expandInheritedQueries(q) : [];
+  const inheritedSet = inheritedTargets.length > 0 ? new Set(inheritedTargets) : null;
+
+  const ltQ = '<' + q;
+  const dotQ = '.' + q;
+  const underQ = '_' + q;
+  const spaceQ = ' ' + q;
 
   const indexed = getIndexedList(list);
   const scored: Array<{ item: SearchSuggestion; score: number }> = [];
@@ -328,27 +339,42 @@ export function filterSuggestions(
       score = 90;
     } else if (c.startsWith(q) || untaggedClean.startsWith(q)) {
       score = 85;
-    } else if (n.startsWith(q) || n.startsWith('<' + q) || untaggedName.startsWith(q)) {
+    } else if (n.startsWith(q) || n.startsWith(ltQ) || untaggedName.startsWith(q)) {
       score = 80;
-    } else if (c.includes('.' + q) || c.includes('_' + q) || c.includes(' ' + q) || untaggedClean.includes('.' + q)) {
+    } else if (c.includes(dotQ) || c.includes(underQ) || c.includes(spaceQ) || untaggedClean.includes(dotQ)) {
       score = 75;
     } else if (c.includes(q) || untaggedClean.includes(q)) {
       score = 65;
     } else if (n.includes(q) || untaggedName.includes(q)) {
       score = 55;
-    } else if (keywords.some((k) => k === q)) {
-      score = 45;
-    } else if (keywords.some((k) => k.includes(q))) {
-      score = 35;
-    } else if (d.includes(q)) {
-      score = 25;
+    } else {
+      let kwScore = 0;
+      for (let k = 0; k < keywords.length; k++) {
+        const kw = keywords[k];
+        if (kw === q) {
+          kwScore = 45;
+          break;
+        }
+        if (kwScore === 0 && kw.includes(q)) kwScore = 35;
+      }
+      if (kwScore > 0) {
+        score = kwScore;
+      } else if (d.includes(q)) {
+        score = 25;
+      }
     }
 
-    if (score < 92 && inheritedTargets.length > 0 && (item.type === 'Tag' || item.type === 'Mechanism')) {
-      if (inheritedTargets.some((t) => c === t || untaggedClean === t)) {
+    if (score < 92 && inheritedSet && (item.type === 'Tag' || item.type === 'Mechanism')) {
+      if (inheritedSet.has(c) || inheritedSet.has(untaggedClean)) {
         score = 92;
-      } else if (score < 82 && inheritedTargets.some((t) => c.startsWith(t) || untaggedClean.startsWith(t))) {
-        score = 82;
+      } else if (score < 82) {
+        for (let t = 0; t < inheritedTargets.length; t++) {
+          const target = inheritedTargets[t];
+          if (c.startsWith(target) || untaggedClean.startsWith(target)) {
+            score = 82;
+            break;
+          }
+        }
       }
     }
 
@@ -359,14 +385,23 @@ export function filterSuggestions(
       }
     }
 
-    if (score === 0 && words.length > 1) {
-      const allWordsInClean = words.every((w) => c.includes(w) || untaggedClean.includes(w));
-      const allWordsInName = words.every((w) => n.includes(w) || untaggedName.includes(w));
-      const allWordsInItem = words.every((w) => combined.includes(w));
+    if (score === 0 && wordCount > 1) {
+      let inClean = true;
+      let inName = true;
+      let inCombined = true;
+      for (let w = 0; w < wordCount; w++) {
+        const word = words[w];
+        if (inClean && !c.includes(word) && !untaggedClean.includes(word)) inClean = false;
+        if (inName && !n.includes(word) && !untaggedName.includes(word)) inName = false;
+        if (!combined.includes(word)) {
+          inCombined = false;
+          break;
+        }
+      }
 
-      if (allWordsInClean || allWordsInName) {
+      if (inClean || inName) {
         score = 70;
-      } else if (allWordsInItem) {
+      } else if (inCombined) {
         score = 40;
       }
     }

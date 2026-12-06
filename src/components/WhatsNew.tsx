@@ -4,6 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import Link from 'next/link';
 import { ExternalLink, GitCommitHorizontal, Minus, PenLine, Plus, Sparkles, X } from 'lucide-react';
 import type { ChangeEntry, Changelog, CommitInfo, MetaStatus, MetaUpdate } from '@/lib/changelog-types';
+import { setSuggestionsVersion } from './SearchAutocomplete';
 
 /* ---------------------------------------------------------------------------------------------
  * "What's new": a modal with the documentation changes noticed by each sync and the latest
@@ -113,6 +114,12 @@ function loadChangelog(): Promise<Changelog> {
 export function WhatsNewProvider({ status, children }: { status: MetaStatus | null; children: React.ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [hasUnseen, setHasUnseen] = useState(false);
+
+  useEffect(() => {
+    if (status?.generatedAt) {
+      setSuggestionsVersion(status.generatedAt);
+    }
+  }, [status?.generatedAt]);
 
   useEffect(() => {
     if (!status?.latestUpdateAt) return;

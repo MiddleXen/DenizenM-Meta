@@ -37,6 +37,17 @@ export interface MetaUpdate {
   counts: { added: number; removed: number; changed: number };
 }
 
+export interface MetaSectionCounts {
+  commands: number;
+  tags: number;
+  events: number;
+  mechanisms: number;
+  actions: number;
+  languages: number;
+  objectTypes: number;
+  total: number;
+}
+
 export interface Changelog {
   /** When this file was generated (= the last sync / check). */
   generatedAt: string;
@@ -47,6 +58,8 @@ export interface Changelog {
   updates: MetaUpdate[];
   /** Latest commits per repo (newest first), independent of the updates above. */
   recentCommits: Record<string, CommitInfo[]>;
+  /** Entry counts per documentation section so the homepage does not need to parse denizen-meta.json. */
+  counts?: MetaSectionCounts;
 }
 
 /** Small status the layout passes to the client (no fetch needed for the footer / badge). */
@@ -55,4 +68,5 @@ export interface MetaStatus {
   contentUpdatedAt?: string;
   latestUpdateAt?: string;
   sources: SourceState[];
+  counts?: MetaSectionCounts;
 }

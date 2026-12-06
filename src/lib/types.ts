@@ -39,6 +39,8 @@ export interface BaseMetaObject {
   searchHelper: SearchableHelpers;
   htmlContent: string;
   groupingString: string;
+  /** Precomputed height features [r, c, p, x] baked at build time (see card-height.ts). */
+  cardFeatures?: [number, number, number, number];
 }
 
 export interface MetaCommandObject extends BaseMetaObject {
@@ -180,4 +182,6 @@ export interface DocViewModel {
   asyncCounts?: AsyncFilterCounts;
   pluginOptions?: PluginFilterOption[];
   relatedMatchesCount?: number;
+  /** Large related-matches HTML deferred out of initial SSR to be loaded on toggle click. */
+  deferredRelatedHtml?: string;
 }

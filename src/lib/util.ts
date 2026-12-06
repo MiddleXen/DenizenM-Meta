@@ -38,26 +38,65 @@ export function escapeQuickSimple(content: string): string {
 export function cleanTag(text: string): string {
   if (!text) return "";
   let cleaned = "";
-  let skipping = false;
+  let bracketDepth = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === "<" || c === ">") {
       continue;
     }
     if (c === "[") {
-      skipping = true;
+      bracketDepth++;
       continue;
     }
     if (c === "]") {
-      skipping = false;
+      if (bracketDepth > 0) bracketDepth--;
       continue;
     }
-    if (skipping) {
+    if (bracketDepth > 0) {
       continue;
     }
     cleaned += c;
   }
   return cleaned;
+}
+
+/**
+ * Replaces Denizen `<@link <type> <target>>` markup with `<target>` in plain text,
+ * correctly handling nested angle brackets such as `<@link tag <PlayerTag.location>>`.
+ */
+export function stripMetaLinksToText(raw: string): string {
+  if (!raw || !raw.includes("<@link")) return raw;
+  let out = "";
+  let cursor = 0;
+  while (cursor < raw.length) {
+    const start = raw.indexOf("<@link", cursor);
+    if (start === -1) {
+      out += raw.slice(cursor);
+      break;
+    }
+    out += raw.slice(cursor, start);
+    let depth = 0;
+    let end = -1;
+    for (let i = start + 1; i < raw.length; i++) {
+      if (raw[i] === "<") depth++;
+      else if (raw[i] === ">") {
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (end === -1) {
+      out += raw.slice(start);
+      break;
+    }
+    const inner = raw.slice(start + "<@link".length, end).trim();
+    const spaceIdx = inner.search(/\s/);
+    out += spaceIdx === -1 ? inner : inner.slice(spaceIdx + 1).trim();
+    cursor = end + 1;
+  }
+  return out;
 }
 
 export function normalizeID(id: string | null | undefined): string | null {

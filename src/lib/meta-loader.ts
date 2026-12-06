@@ -38,7 +38,44 @@ import {
 } from './async-safety';
 import { AsyncSafetyCollector, repoFromSourceUrl } from './async-safety-parser';
 import { setObjectInheritance } from './object-inheritance';
+import { estimateCardFeatures } from './card-height';
 import metaSources from '../../meta-sources.json';
+
+const PRIMARY_ROW_RE =
+  /(<tr class="table-primary"><td class="td-doc-key">[^<]+<\/td>)<td>(<a\s+id="([^"]*)"\s+href="([^"]*)"\s+data-copy-text="([^"]*)"[^>]*class="doc-anchor-link"[^>]*>[\s\S]*?<\/a>)<\/td>(<\/tr>)/;
+const PRE_BLOCK_RE = /<pre><code>([\s\S]*?)<\/code><\/pre>/g;
+
+/**
+ * Enhances card HTML with always-visible header link actions and scroll-proof `.pre-wrap` wrappers
+ * around `<pre><code>` blocks. Baked at build time by `loadAllMetaDocs`, with a runtime fallback in `meta-store.ts`.
+ */
+export function enhanceDocCardHtml(rawHtml: string): string {
+  let out = rawHtml.trim();
+
+  if (!out.includes('doc-card-actions')) {
+    out = out.replace(
+      PRIMARY_ROW_RE,
+      (_, keyCol: string, anchorHtml: string, idAttr: string, _href: string, _copyAttr: string, rowEnd: string) => {
+        const actions = idAttr
+          ? `<button type="button" class="doc-action-btn doc-action-link" data-copy-link="${idAttr}" title="Copy direct link to this entry" aria-label="Copy direct link"># Link</button>`
+          : '';
+        return `${keyCol}<td class="doc-title-cell"><div class="doc-title-row">${anchorHtml}<span class="doc-card-actions">${actions}</span></div></td>${rowEnd}`;
+      }
+    );
+  }
+
+  if (out.includes('<pre>') && !out.includes('pre-wrap')) {
+    out = out.replace(PRE_BLOCK_RE, (full, inner: string) => {
+      if (!inner || !inner.trim()) return full;
+      if (inner.includes('\n')) {
+        return `<div class="pre-wrap pre-wrap--multi"><div class="pre-header"><span class="pre-lang">DenizenScript</span><button type="button" class="pre-copy-btn" data-copy-pre="1" title="Copy script snippet" aria-label="Copy script snippet">Copy</button></div><pre><code>${inner}</code></pre></div>`;
+      }
+      return `<div class="pre-wrap pre-wrap--single"><pre><code>${inner}</code></pre><div class="pre-actions"><button type="button" class="pre-copy-btn" data-copy-pre="1" title="Copy script snippet" aria-label="Copy script snippet">Copy</button></div></div>`;
+    });
+  }
+
+  return out;
+}
 
 // Single list shared with the auto-deploy workflow (scripts/check-sources.mjs).
 export const DEFAULT_SOURCES: string[] = process.env.DENIZEN_SOURCES
@@ -100,10 +137,10 @@ export function generateEventExplainer(line: string): string {
   let sb = '';
   let spans = 0;
 
-  for (let parta of parts) {
+  for (const parta of parts) {
     let part = parta;
     sb += ' ';
-    if (part.startsWith('(')) {
+    while (part.startsWith('(')) {
       sb += '<span title="Optional input: you can exclude this part if you don\'t need it." class="syntax_optional">(';
       spans++;
       part = part.slice(1);
@@ -115,15 +152,22 @@ export function generateEventExplainer(line: string): string {
       part = part.slice(1);
     }
     let afterPart = '';
-    if (part.endsWith(')')) {
-      afterPart = ')</span>';
+    while (part.endsWith(')')) {
+      afterPart += ')</span>';
       spans--;
       part = part.slice(0, -1);
     }
+    let possessiveSuffix = '';
+    if (part.endsWith("'s")) {
+      possessiveSuffix = "'s";
+      part = part.slice(0, -2);
+    }
     if (part.endsWith('>')) {
-      afterPart = '&gt;</span>' + afterPart;
+      afterPart = '&gt;</span>' + possessiveSuffix + afterPart;
       spans--;
       part = part.slice(0, -1);
+    } else if (possessiveSuffix) {
+      part += possessiveSuffix;
     }
     part = escapeForHTML(part);
     if (part.includes('|')) {
@@ -581,60 +625,91 @@ export function buildSearchables(obj: BaseMetaObject): SearchableHelpers {
   };
 }
 
-export function getMatchQuality(helpers: SearchableHelpers, query: string): number {
+function checkSearchList(list: string[], q: string, val: number): number {
+  let partial = false;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (s === q) return val;
+    if (!partial && s.includes(q)) partial = true;
+  }
+  return partial ? val - 1 : 0;
+}
+
+function listHasAllWordsInOne(list: string[], words: string[], val: number): number {
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    let all = true;
+    for (let w = 0; w < words.length; w++) {
+      if (!s.includes(words[w])) {
+        all = false;
+        break;
+      }
+    }
+    if (all) return val;
+  }
+  return 0;
+}
+
+function listContainsWord(list: string[], word: string): boolean {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].includes(word)) return true;
+  }
+  return false;
+}
+
+export function getMatchQuality(helpers: SearchableHelpers, query: string, precomputedWords?: string[]): number {
   if (!query) return 0;
-  const q = query.toLowerCase().trim();
+  const q = precomputedWords ? query : query.toLowerCase().trim();
   if (!q) return 0;
 
-  const check = (list: string[], val: number): number => {
-    if (list.includes(q)) return val;
-    if (list.some((s) => s.includes(q))) return val - 1;
-    return 0;
-  };
-
-  let score = check(helpers.perfectMatches, 10);
+  let score = checkSearchList(helpers.perfectMatches, q, 10);
   if (score > 0) return score;
 
-  score = check(helpers.synonyms, 8);
+  score = checkSearchList(helpers.synonyms, q, 8);
   if (score > 0) return score;
 
-  score = check(helpers.strongs, 6);
+  score = checkSearchList(helpers.strongs, q, 6);
   if (score > 0) return score;
 
-  score = check(helpers.decents, 4);
+  score = checkSearchList(helpers.decents, q, 4);
   if (score > 0) return score;
 
-  score = check(helpers.backups, 2);
+  score = checkSearchList(helpers.backups, q, 2);
   if (score > 0) return score;
 
   // Multi-word token search (e.g. "item containers" matches "item script containers")
-  const words = q.split(/\s+/).filter(Boolean);
+  const words = precomputedWords ?? q.split(/\s+/).filter(Boolean);
   if (words.length > 1) {
     // Helpers are already lowercased by cleanList at build time.
-    const checkAllWordsInSingleString = (list: string[], val: number): number => {
-      if (list.some((s) => words.every((w) => s.includes(w)))) {
-        return val;
+    score = listHasAllWordsInOne(helpers.perfectMatches, words, 9);
+    if (score > 0) return score;
+
+    score = listHasAllWordsInOne(helpers.synonyms, words, 7);
+    if (score > 0) return score;
+
+    score = listHasAllWordsInOne(helpers.strongs, words, 5);
+    if (score > 0) return score;
+
+    // Check if every word matches across combined metadata (name, synonyms, strongs, decents) without string allocation
+    let allFound = true;
+    let hasTitleWord = false;
+    for (let w = 0; w < words.length; w++) {
+      const word = words[w];
+      if (listContainsWord(helpers.perfectMatches, word)) {
+        hasTitleWord = true;
+        continue;
       }
-      return 0;
-    };
-
-    // If all words are present in perfectMatches (e.g. name / cleanName)
-    score = checkAllWordsInSingleString(helpers.perfectMatches, 9);
-    if (score > 0) return score;
-
-    // If all words are present in synonyms
-    score = checkAllWordsInSingleString(helpers.synonyms, 7);
-    if (score > 0) return score;
-
-    // If all words are present in strongs
-    score = checkAllWordsInSingleString(helpers.strongs, 5);
-    if (score > 0) return score;
-
-    // If words match across combined metadata (name, synonyms, description) without string allocation
-    const pools = [helpers.perfectMatches, helpers.synonyms, helpers.strongs, helpers.decents];
-    if (words.every((w) => pools.some((p) => p.some((s) => s.includes(w))))) {
-      // If at least one word matches the title/cleanName directly
-      const hasTitleWord = helpers.perfectMatches.some((s) => words.some((w) => s.includes(w)));
+      if (
+        listContainsWord(helpers.synonyms, word) ||
+        listContainsWord(helpers.strongs, word) ||
+        listContainsWord(helpers.decents, word)
+      ) {
+        continue;
+      }
+      allFound = false;
+      break;
+    }
+    if (allFound) {
       return hasTitleWord ? 7 : 4;
     }
   }
@@ -886,10 +961,14 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         const hasControls = desc.startsWith('Controls');
         const cleanedDesc = hasControls ? desc.slice('Controls'.length) : desc;
 
-        // Auto Mechanism
+        // Auto Mechanism (cloned arrays/maps so extensions targeting this property don't cross-mutate Tag & Mechanism)
         const mechClean = fullName.toLowerCase();
         const mechObj: MetaMechanismObject = {
           ...baseObj,
+          synonyms: [...baseObj.synonyms],
+          warnings: [...baseObj.warnings],
+          rawValues: Object.fromEntries(Object.entries(baseObj.rawValues).map(([k, v]) => [k, [...v]])),
+          searchHelper: { perfectMatches: [], synonyms: [], strongs: [], decents: [], backups: [] },
           group: propGroup,
           type: 'Mechanism',
           name: fullName,
@@ -909,6 +988,10 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         // Auto Tag
         const tagObj: MetaTagObject = {
           ...baseObj,
+          synonyms: [...baseObj.synonyms],
+          warnings: [...baseObj.warnings],
+          rawValues: Object.fromEntries(Object.entries(baseObj.rawValues).map(([k, v]) => [k, [...v]])),
+          searchHelper: { perfectMatches: [], synonyms: [], strongs: [], decents: [], backups: [] },
           group: propGroup,
           type: 'Tag',
           name: asTag,
@@ -1182,7 +1265,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       if (mechTarget) applyExtensionToObject(mechTarget, ext);
       if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
     } else if (tType === 'event') {
-      const evtKey = tName.replace(/[<>'()]/g, '');
+      const evtKey = tName.replace(/[<>'()]/g, '').replace(/^on\s+/, '');
       const evt = events[evtKey] || Object.values(events).find((e) => e.cleanEvents.includes(evtKey));
       if (evt) applyExtensionToObject(evt, ext);
     } else if (tType === 'action') {
@@ -1521,9 +1604,11 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     }
 
     html += addHtmlEndParts(obj);
-    obj.htmlContent = html
+    const cleanedHtml = html
       .replace(/<\/pre>\s*(?:<br\s*\/?>\s*)+/gi, '</pre>\n')
       .replace(/(?:<br\s*\/?>\s*)+<pre>/gi, '\n<pre>');
+    obj.htmlContent = enhanceDocCardHtml(cleanedHtml);
+    obj.cardFeatures = estimateCardFeatures(obj.htmlContent);
   }
 
   // Sort objects inside lists
@@ -1587,6 +1672,30 @@ const STRIPPED_OBJECT_KEYS = new Set([
   'context',
   'determinations',
   'generatedReturnUsageExample',
+  // Duplicates / build-only fields (aliases are restored on load by normalizeLoadedObject)
+  'searchName',
+  'cleanedName',
+  'commandName',
+  'langName',
+  'typeName',
+  'fullName',
+  'required',
+  'maximum',
+  'tags',
+  'switches',
+  'switchNames',
+  'allowsParam',
+  'requiresParam',
+  'format',
+  'matchable',
+  'exampleValues',
+  'generatedExampleTagBase',
+  'generatedExampleAdjust',
+  'extendedBy',
+  'player',
+  'npc',
+  'hasLocation',
+  'guide',
 ]);
 
 function stripBuildOnlyFields<T extends BaseMetaObject>(rec: Record<string, T>): Record<string, T> {
@@ -1628,6 +1737,7 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
   if (!obj.warnings) obj.warnings = [];
   if (!obj.group) obj.group = '';
   if (!obj.groupingString) obj.groupingString = '';
+  if (!obj.searchName) obj.searchName = obj.name;
   if (!obj.searchHelper) {
     obj.searchHelper = { perfectMatches: [], synonyms: [], strongs: [], decents: [], backups: [] };
   } else {
@@ -1637,10 +1747,25 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
     if (!obj.searchHelper.decents) obj.searchHelper.decents = [];
     if (!obj.searchHelper.backups) obj.searchHelper.backups = [];
   }
-  if (obj.type === 'Event' && !(obj as unknown as MetaEventObject).cleanEvents) {
+  if (obj.type === 'Command') {
+    const cmd = obj as unknown as MetaCommandObject;
+    if (!cmd.commandName) cmd.commandName = obj.name;
+  } else if (obj.type === 'Tag') {
+    const tag = obj as unknown as MetaTagObject;
+    if (!tag.cleanedName) tag.cleanedName = obj.cleanName;
+    if (!tag.tagFull) tag.tagFull = obj.name;
+  } else if (obj.type === 'Mechanism') {
+    const mech = obj as unknown as MetaMechanismObject;
+    if (!mech.fullName) mech.fullName = obj.name;
+  } else if (obj.type === 'Language') {
+    const lang = obj as unknown as MetaLanguageObject;
+    if (!lang.langName) lang.langName = obj.name;
+  } else if (obj.type === 'ObjectType') {
+    const ot = obj as unknown as MetaObjectTypeObject;
+    if (!ot.typeName) ot.typeName = obj.name;
+  } else if (obj.type === 'Event' && !(obj as unknown as MetaEventObject).cleanEvents) {
     (obj as unknown as MetaEventObject).cleanEvents = [];
-  }
-  if (obj.type === 'Action') {
+  } else if (obj.type === 'Action') {
     const act = obj as unknown as MetaActionObject;
     if (!act.actions) act.actions = [];
     if (!act.cleanActions) act.cleanActions = act.actions.map((s) => s.toLowerCase());
@@ -1686,11 +1811,13 @@ export function hydrateMetaDocs(raw: Partial<MetaDocsData>): MetaDocsData {
     if (aGroup !== bGroup) {
       if (!aGroup) return -1;
       if (!bGroup) return 1;
-      const grpCmp = aGroup.localeCompare(bGroup);
-      if (grpCmp !== 0) return grpCmp;
+      const aLow = aGroup.toLowerCase();
+      const bLow = bGroup.toLowerCase();
+      if (aLow !== bLow) return aLow < bLow ? -1 : 1;
+      return aGroup < bGroup ? -1 : 1;
     }
 
-    return a.cleanName.localeCompare(b.cleanName);
+    return a.cleanName < b.cleanName ? -1 : a.cleanName > b.cleanName ? 1 : 0;
   });
 
   return {

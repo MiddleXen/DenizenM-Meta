@@ -360,7 +360,7 @@ export function DocFilterBar({
               <strong className="text-[var(--accent-primary)] font-bold">
                 {currentlyShown.toLocaleString('en-US')}
               </strong>
-              <span>results for</span>
+              <span>{currentlyShown === 1 ? 'result' : 'results'} for</span>
               <span className="inline-block px-1.5 py-[1px] rounded bg-[var(--code-bg)] border border-[var(--code-border)] text-[var(--accent-primary)] font-mono text-[11px] leading-[1.35] break-all">
                 {searchText}
               </span>
@@ -372,7 +372,7 @@ export function DocFilterBar({
               <strong className="text-[var(--accent-primary)] font-bold">
                 {currentlyShown.toLocaleString('en-US')}
               </strong>
-              <span>results out of {max.toLocaleString('en-US')} {itemPlural}</span>
+              <span>{currentlyShown === 1 ? 'result' : 'results'} out of {max.toLocaleString('en-US')} {itemPlural}</span>
             </span>
           )}
         </div>

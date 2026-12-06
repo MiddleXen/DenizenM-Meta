@@ -309,7 +309,7 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
       lastColor = i + 1;
     } else if (inTagCounter === 0 && c === ':' && DeffableCommandLabels.has(contextualLabel)) {
       const part = arg.slice(lastColor, i);
-      if (part.startsWith('def.') && !part.includes('<') && !part.includes(' ')) {
+      if (part.startsWith('def.') && !part.includes(CHAR_TAG_START) && !part.includes(' ')) {
         output += `<span class="script_${defaultColor}">def.</span><span class="script_def_name">${arg.slice(lastColor + 'def.'.length, i)}</span>`;
         lastColor = i;
       }
@@ -329,18 +329,18 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
           output += `<span class="script_colon">${arg.slice(i + 1, i + 1 + nextArg.length)}</span>`;
           i += nextArg.length;
           lastColor = i + 1;
-        } else if (nextArg.startsWith('as:') && !nextArg.includes('<') && (contextualLabel === 'cmd:foreach' || contextualLabel === 'cmd:repeat')) {
+        } else if (nextArg.startsWith('as:') && !nextArg.includes(CHAR_TAG_START) && (contextualLabel === 'cmd:foreach' || contextualLabel === 'cmd:repeat')) {
           output += `<span class="script_normal">as:</span><span class="script_def_name">${arg.slice(i + 1 + 'as:'.length, i + 1 + nextArg.length)}</span>`;
           i += nextArg.length;
           lastColor = i + 1;
-        } else if (nextArg.startsWith('key:') && !nextArg.includes('<') && contextualLabel === 'cmd:foreach') {
+        } else if (nextArg.startsWith('key:') && !nextArg.includes(CHAR_TAG_START) && contextualLabel === 'cmd:foreach') {
           output += `<span class="script_normal">key:</span><span class="script_def_name">${arg.slice(i + 1 + 'key:'.length, i + 1 + nextArg.length)}</span>`;
           i += nextArg.length;
           lastColor = i + 1;
         } else if (spaces === 1 && (contextualLabel === 'cmd:define' || contextualLabel === 'cmd:definemap')) {
           let colonIndex = nextArg.indexOf(':');
           if (colonIndex === -1) colonIndex = nextArg.length;
-          const tagMark = nextArg.indexOf('<');
+          const tagMark = nextArg.indexOf(CHAR_TAG_START);
           if (tagMark === -1 || tagMark > colonIndex) {
             output += `<span class="script_def_name">${arg.slice(i + 1, i + 1 + colonIndex)}</span>`;
             i += colonIndex;
@@ -565,11 +565,17 @@ export function htmlizeTags(
         const low = tagName.toLowerCase();
         output += `${escapeForHTML(tagName)}${low === 'none' || low === 'todo' ? '' : ' ERROR: TAG INVALID'}\n<br>`;
       } else {
-        let desc = parseAndEscape(found.description);
         const encodedTag = encodeURIComponent(found.cleanedName);
-        if (desc.includes('\n')) {
-          desc = desc.slice(0, desc.indexOf('\n')) + ` <a href="/Docs/Tags/${encodedTag}">(...)</a>`;
-        }
+        const rawDesc = (found.description || '').replace(/\r/g, '');
+        const nlIdx = rawDesc.indexOf('\n');
+        const codeIdx = rawDesc.indexOf('<code>');
+        let cutIdx = -1;
+        if (nlIdx !== -1 && codeIdx !== -1) cutIdx = Math.min(nlIdx, codeIdx);
+        else if (nlIdx !== -1) cutIdx = nlIdx;
+        else if (codeIdx !== -1) cutIdx = codeIdx;
+        const truncated = cutIdx !== -1;
+        const firstLine = (truncated ? rawDesc.slice(0, cutIdx) : rawDesc).trimEnd();
+        const desc = parseLinksHelper(firstLine) + (truncated ? ` <a href="/Docs/Tags/${encodedTag}">(...)</a>` : '');
         output += `<a href="/Docs/Tags/${encodedTag}">${properName}</a> ${desc}\n<br>`;
       }
     }

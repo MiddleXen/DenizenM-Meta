@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { tryFlushPendingFlash } from '@/lib/flasher';
 import {
   parseRestChunks,
@@ -116,11 +116,14 @@ export function DocRestLoader({
   onChunksUpdated?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     host.innerHTML = '';
+    setLoadError(false);
     let cancelled = false;
     let observer: IntersectionObserver | null = null;
     let registeredCtrl: DocRestController | null = null;
@@ -404,7 +407,13 @@ export function DocRestLoader({
         onChunksUpdated?.();
         window.dispatchEvent(new CustomEvent('agy:doc-rest-loaded'));
       })
-      .catch((e) => console.error('Failed to load remaining docs:', e));
+      .catch((e) => {
+        console.error('Failed to load remaining docs:', e);
+        if (!cancelled) {
+          host.style.minHeight = '';
+          setLoadError(true);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -415,15 +424,33 @@ export function DocRestLoader({
       }
       if (host) host.innerHTML = '';
     };
-  }, [url, containerId, onChunksUpdated]);
+  }, [url, containerId, onChunksUpdated, retryCount]);
 
   // Server-rendered reservation for the not-yet-loaded rest, in CSS so it is right on the first paint
   // (the coefficient variables have per-breakpoint fallbacks) and follows the client's calibration.
   const f = estimateFeatures.split(',').map(Number);
   const reserve =
-    f.length === 4 && f.every(Number.isFinite) && f.some((v) => v > 0)
+    !loadError && f.length === 4 && f.every(Number.isFinite) && f.some((v) => v > 0)
       ? `calc((${f[0]} * var(--kr) + ${f[1]} * var(--kc) + ${f[2]} * var(--kp) + ${f[3]} * var(--kx)) * 1px + ${Math.round(estimateExtraPx)}px)`
       : undefined;
 
-  return <div ref={hostRef} className="doc-rest doc-list" aria-live="off" style={reserve ? { minHeight: reserve } : undefined} />;
+  return (
+    <>
+      <div ref={hostRef} className="doc-rest doc-list" aria-live="off" style={reserve ? { minHeight: reserve } : undefined} />
+      {loadError && (
+        <div className="my-6 max-w-md mx-auto px-5 py-4 rounded-xl bg-[var(--card-bg)] border border-[var(--table-border)] text-center shadow-sm">
+          <p className="text-xs sm:text-sm font-medium text-[var(--text-muted)]">
+            Could not load the remaining documentation entries.
+          </p>
+          <button
+            type="button"
+            onClick={() => setRetryCount((n) => n + 1)}
+            className="btn-accent mt-3 inline-flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

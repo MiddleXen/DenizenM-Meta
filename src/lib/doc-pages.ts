@@ -9,7 +9,7 @@ import {
 } from './async-safety';
 import { matchEventPattern } from './meta-data';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
-import { cleanTag } from './util';
+import { cleanTag, stripMetaLinksToText } from './util';
 import { FEATURES_STYLE_RE_SRC } from './card-height';
 import { hrefForSuggestion } from './suggestions';
 import {
@@ -36,7 +36,7 @@ const MAX_CACHE_ENTRIES = 120;
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
  */
-const REST_FORMAT = '11';
+const REST_FORMAT = '12';
 
 const LIST_START = '<div class="doc-list">';
 const LIST_END = '</div>';
@@ -44,6 +44,8 @@ const LIST_END = '</div>';
 export interface SplitDocModel extends DocViewModel {
   headHtml: string;
   restHtml: string;
+  /** True when `restHtml` holds collapsed related-matches cards to be loaded on toggle click. */
+  restIsRelated?: boolean;
   /** Summed height features ("r,c,p,x") of `restHtml`, see card-height.ts; reserved before the rest loads. */
   restEstFeatures: string;
   /** Fixed part of the rest's height: card gaps and category headers. */
@@ -285,7 +287,8 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
 
 /**
  * Splits `<div class="doc-list">...</div>` content right after a doc card (`</table></div>`) once the budget is reached.
- * Doc tables are never nested, so the end of a card is always a safe boundary.
+ * Doc tables are never nested, so the end of a card is always a safe boundary — except inside
+ * `.related-matches-wrapper`, which must never be sliced mid-container.
  */
 function splitContent(html: string): { head: string; rest: string } {
   let inner = html;
@@ -295,8 +298,9 @@ function splitContent(html: string): { head: string; rest: string } {
   if (inner.length <= HEAD_BUDGET_BYTES * 1.5) {
     return { head: `${LIST_START}${inner}${LIST_END}`, rest: '' };
   }
+  const relatedStart = inner.indexOf('<div class="related-matches-wrapper">');
   const cut = inner.indexOf(DOC_CARD_END, HEAD_BUDGET_BYTES);
-  if (cut === -1) {
+  if (cut === -1 || (relatedStart !== -1 && cut >= relatedStart)) {
     return { head: `${LIST_START}${inner}${LIST_END}`, rest: '' };
   }
   const splitAt = cut + DOC_CARD_END.length;
@@ -321,16 +325,32 @@ export async function getDocModel(kind: DocKind, id: string | null): Promise<Spl
   }
 
   const model = buildModel(docs, kind, id);
-  const { head, rest } = splitContent(model.contentHtml);
-  const restEst = estimateRest(rest);
-  const result: SplitDocModel = {
-    ...model,
-    contentHtml: '',
-    headHtml: head,
-    restHtml: rest,
-    restEstFeatures: restEst.features,
-    restEstExtraPx: restEst.extraPx,
-  };
+  let result: SplitDocModel;
+  if (model.deferredRelatedHtml) {
+    result = {
+      ...model,
+      contentHtml: '',
+      deferredRelatedHtml: undefined,
+      headHtml: model.contentHtml,
+      restHtml: model.deferredRelatedHtml,
+      restIsRelated: true,
+      restEstFeatures: '',
+      restEstExtraPx: 0,
+    };
+  } else {
+    const { head, rest } = splitContent(model.contentHtml);
+    const restEst = estimateRest(rest);
+    result = {
+      ...model,
+      contentHtml: '',
+      deferredRelatedHtml: undefined,
+      headHtml: head,
+      restHtml: rest,
+      restIsRelated: false,
+      restEstFeatures: restEst.features,
+      restEstExtraPx: restEst.extraPx,
+    };
+  }
 
   modelCache.set(key, result);
   if (modelCache.size > MAX_CACHE_ENTRIES) {
@@ -355,9 +375,7 @@ export const loadDocPage = cache(async (kind: DocKind, id: string | null) => {
 
 export function cleanPlainSummary(raw: string | undefined, maxLen = 220): string {
   if (!raw) return '';
-  const cleaned = raw
-    .replace(/\r/g, '')
-    .replace(/<@link\s+[a-z]+\s+([^>]+)>/gi, '$1')
+  const cleaned = stripMetaLinksToText(raw.replace(/\r/g, ''))
     .replace(/<\/?code>/gi, '')
     .replace(/\s+/g, ' ')
     .trim();

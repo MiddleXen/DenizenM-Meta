@@ -240,6 +240,16 @@ export async function buildChangelog(
     sources,
     updates,
     recentCommits,
+    counts: {
+      commands: Object.keys(docs.commands).length,
+      tags: Object.keys(docs.tags).length,
+      events: Object.keys(docs.events).length,
+      mechanisms: Object.keys(docs.mechanisms).length,
+      actions: Object.keys(docs.actions).length,
+      languages: Object.keys(docs.languages).length,
+      objectTypes: Object.keys(docs.objectTypes).length,
+      total: docs.allObjects.length,
+    },
   };
   return { changelog, update };
 }

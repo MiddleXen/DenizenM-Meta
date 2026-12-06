@@ -114,6 +114,34 @@ export function FlasherInit() {
         const wrapper = relatedBtn.closest('.related-matches-wrapper');
         const body = wrapper?.querySelector('.related-matches-body') as HTMLElement | null;
         if (body) {
+          if (body.dataset.relatedDeferred === '1') {
+            if (body.dataset.relatedLoading === '1') return;
+            const root = wrapper?.closest('[data-related-rest-url]') as HTMLElement | null;
+            const restUrl = root?.dataset.relatedRestUrl;
+            if (restUrl) {
+              body.dataset.relatedLoading = '1';
+              const labelSpan = relatedBtn.querySelector('span');
+              const prevHtml = labelSpan ? labelSpan.innerHTML : '';
+              if (labelSpan) labelSpan.textContent = 'Loading other matching entries…';
+              try {
+                const res = await fetch(restUrl);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const html = await res.text();
+                body.innerHTML = html;
+                delete body.dataset.relatedDeferred;
+                delete body.dataset.relatedLoading;
+                if (labelSpan && prevHtml) labelSpan.innerHTML = prevHtml;
+                body.hidden = false;
+                relatedBtn.setAttribute('aria-expanded', 'true');
+                relatedBtn.classList.add('is-open');
+              } catch {
+                delete body.dataset.relatedLoading;
+                if (labelSpan && prevHtml) labelSpan.innerHTML = prevHtml;
+                showToast('Failed to load other matching entries — click to retry');
+              }
+              return;
+            }
+          }
           const willShow = Boolean(body.hidden);
           body.hidden = !willShow;
           relatedBtn.setAttribute('aria-expanded', String(willShow));

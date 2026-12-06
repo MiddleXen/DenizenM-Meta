@@ -13,6 +13,7 @@ import {
   PluginFilterOption,
 } from './types';
 import {
+  enhanceDocCardHtml,
   getMatchQuality,
   hydrateMetaDocs,
   loadAllMetaDocs,
@@ -100,7 +101,7 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
           process.env.VERCEL_PROJECT_PRODUCTION_URL ||
           process.env.VERCEL_URL ||
           process.env.NEXT_PUBLIC_VERCEL_URL ||
-          'denizen-meta-website.vercel.app';
+          'denizenm-meta.vercel.app';
         const cdnUrl = host.startsWith('http')
           ? `${host}/data/denizen-meta.json`
           : `https://${host}/data/denizen-meta.json`;
@@ -224,55 +225,31 @@ export function getAsyncTokens(obj: AnyMetaObject): string | null {
 /** Marks the end of one entry; also used as the safe place to split a page into chunks. */
 export const DOC_CARD_END = '</table></div>';
 
-const PRIMARY_ROW_RE =
-  /(<tr class="table-primary"><td class="td-doc-key">[^<]+<\/td>)<td>(<a\s+id="([^"]*)"\s+href="([^"]*)"\s+data-copy-text="([^"]*)"[^>]*class="doc-anchor-link"[^>]*>[\s\S]*?<\/a>)<\/td>(<\/tr>)/;
-const PRE_BLOCK_RE = /<pre><code>([\s\S]*?)<\/code><\/pre>/g;
 const enhancedCardCache = new WeakMap<AnyMetaObject, string>();
-
-/**
- * Enhances prebuilt card HTML on the server with always-visible header copy/link actions
- * and scroll-proof `.pre-wrap` wrappers around `<pre><code>` blocks.
- */
-function enhanceDocCardHtml(rawHtml: string): string {
-  let out = rawHtml.trim();
-
-  if (!out.includes('doc-card-actions')) {
-    out = out.replace(
-      PRIMARY_ROW_RE,
-      (_, keyCol: string, anchorHtml: string, idAttr: string, _href: string, _copyAttr: string, rowEnd: string) => {
-        const actions = idAttr
-          ? `<button type="button" class="doc-action-btn doc-action-link" data-copy-link="${idAttr}" title="Copy direct link to this entry" aria-label="Copy direct link"># Link</button>`
-          : '';
-        return `${keyCol}<td class="doc-title-cell"><div class="doc-title-row">${anchorHtml}<span class="doc-card-actions">${actions}</span></div></td>${rowEnd}`;
-      }
-    );
-  }
-
-  if (out.includes('<pre>') && !out.includes('pre-wrap')) {
-    out = out.replace(PRE_BLOCK_RE, (full, inner: string) => {
-      if (!inner || !inner.trim()) return full;
-      if (inner.includes('\n')) {
-        return `<div class="pre-wrap pre-wrap--multi"><div class="pre-header"><span class="pre-lang">DenizenScript</span><button type="button" class="pre-copy-btn" data-copy-pre="1" title="Copy script snippet" aria-label="Copy script snippet">Copy</button></div><pre><code>${inner}</code></pre></div>`;
-      }
-      return `<div class="pre-wrap pre-wrap--single"><pre><code>${inner}</code></pre><div class="pre-actions"><button type="button" class="pre-copy-btn" data-copy-pre="1" title="Copy script snippet" aria-label="Copy script snippet">Copy</button></div></div>`;
-    });
-  }
-
-  return out;
-}
-
 const cardFeaturesCache = new WeakMap<AnyMetaObject, HeightFeatures>();
+const untaggedCleanCache = new WeakMap<AnyMetaObject, string>();
+
+function getUntaggedCleanName(obj: AnyMetaObject): string {
+  let cached = untaggedCleanCache.get(obj);
+  if (cached === undefined) {
+    cached = obj.cleanName.includes('tag.') ? obj.cleanName.replace(/tag\./g, '.') : obj.cleanName;
+    untaggedCleanCache.set(obj, cached);
+  }
+  return cached;
+}
 
 export function wrapDocCard(obj: AnyMetaObject): string {
   const plugin = getPluginBucket(obj.plugin, obj.sourceFile);
   const asyncTokens = getAsyncTokens(obj);
   let enhanced = enhancedCardCache.get(obj);
   if (enhanced === undefined) {
-    enhanced = enhanceDocCardHtml(obj.htmlContent);
+    enhanced = obj.htmlContent.includes('doc-card-actions')
+      ? obj.htmlContent
+      : enhanceDocCardHtml(obj.htmlContent);
     enhancedCardCache.set(obj, enhanced);
   }
   // Height features drive the card's placeholder size before it is rendered (see card-height.ts).
-  let features = cardFeaturesCache.get(obj);
+  let features: HeightFeatures | undefined = obj.cardFeatures ?? cardFeaturesCache.get(obj);
   if (features === undefined) {
     features = estimateCardFeatures(enhanced);
     cardFeaturesCache.set(obj, features);
@@ -389,9 +366,10 @@ export function handleMetaPage<T extends AnyMetaObject>(
   if (!cleanSearch) {
     toDisplay = objects;
   } else {
+    const searchWords = cleanSearch.split(/\s+/).filter(Boolean);
     scored = [];
     for (const o of objects) {
-      const quality = getMatchQuality(o.searchHelper, cleanSearch);
+      const quality = getMatchQuality(o.searchHelper, cleanSearch, searchWords);
       if (quality > 0) scored.push({ obj: o, quality });
     }
     toDisplay = scored.filter((s) => s.quality > 6).map((s) => s.obj);
@@ -453,19 +431,27 @@ export function handleMetaPage<T extends AnyMetaObject>(
   let outText = '<div class="doc-list">\n';
   outText += renderGroupedCards(toDisplay, categories);
 
+  let deferredRelatedHtml: string | undefined;
   if (relatedMatches.length > 0) {
     const previewNames = relatedMatches
       .slice(0, 4)
       .map((m) => escapeForHTML(m.name))
       .join(', ');
     const moreSuffix = relatedMatches.length > 4 ? ', …' : '';
+    const relatedCardsHtml = relatedMatches.map((o) => wrapDocCard(o)).join('\n');
+    const shouldDeferRelated = relatedCardsHtml.length > 40_000;
     outText += `<div class="related-matches-wrapper">\n`;
     outText += `  <button type="button" class="related-matches-toggle" data-related-toggle="true" aria-expanded="false">`;
     outText += `<span>Showing exact match &bull; Show <strong>${relatedMatches.length}</strong> other matching ${relatedMatches.length === 1 ? 'entry' : 'entries'} (${previewNames}${moreSuffix})</span>`;
     outText += `</button>\n`;
-    outText += `  <div class="related-matches-body" hidden>\n`;
-    outText += relatedMatches.map((o) => wrapDocCard(o)).join('\n');
-    outText += `\n  </div>\n</div>\n`;
+    if (shouldDeferRelated) {
+      outText += `  <div class="related-matches-body" hidden data-related-deferred="1"></div>\n</div>\n`;
+      deferredRelatedHtml = relatedCardsHtml;
+    } else {
+      outText += `  <div class="related-matches-body" hidden>\n`;
+      outText += relatedCardsHtml;
+      outText += `\n  </div>\n</div>\n`;
+    }
   }
 
   outText += '</div>';
@@ -480,6 +466,7 @@ export function handleMetaPage<T extends AnyMetaObject>(
     searchText: search || null,
     categories,
     relatedMatchesCount: relatedMatches.length > 0 ? relatedMatches.length : undefined,
+    deferredRelatedHtml,
     ...filterSummary,
   };
 }
@@ -504,34 +491,40 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
       ? nq.strippedCmd
       : nq.cleaned;
 
+  const primaryWords = primarySearch.split(/\s+/).filter(Boolean);
+  const searchLowWords = primarySearch !== searchLow ? searchLow.split(/\s+/).filter(Boolean) : primaryWords;
   const inheritedTargets = primarySearch.includes('.') ? expandInheritedQueries(primarySearch) : [];
   const inheritedSet = inheritedTargets.length > 0 ? new Set(inheritedTargets) : null;
   const checkEventPattern = primarySearch.includes(' ');
 
   const matches: GlobalSearchMatch[] = [];
 
-  for (const obj of allObjects) {
-    let quality = getMatchQuality(obj.searchHelper, primarySearch);
+  for (let i = 0; i < allObjects.length; i++) {
+    const obj = allObjects[i];
+    let quality = getMatchQuality(obj.searchHelper, primarySearch, primaryWords);
     if (quality === 0 && primarySearch !== searchLow) {
-      quality = getMatchQuality(obj.searchHelper, searchLow);
+      quality = getMatchQuality(obj.searchHelper, searchLow, searchLowWords);
     }
 
     if (quality < 9 && inheritedSet && (obj.type === 'Tag' || obj.type === 'Mechanism')) {
-      const untagged = obj.cleanName.replace(/tag\./g, '.');
+      const untagged = getUntaggedCleanName(obj);
       if (inheritedSet.has(obj.cleanName) || inheritedSet.has(untagged)) {
         quality = 9;
-      } else if (
-        quality < 8 &&
-        inheritedTargets.some((t) => obj.cleanName.startsWith(t) || untagged.startsWith(t))
-      ) {
-        quality = 8;
+      } else if (quality < 8) {
+        for (let t = 0; t < inheritedTargets.length; t++) {
+          const target = inheritedTargets[t];
+          if (obj.cleanName.startsWith(target) || untagged.startsWith(target)) {
+            quality = 8;
+            break;
+          }
+        }
       }
     }
 
     if (quality < 8 && checkEventPattern && obj.type === 'Event') {
       const evt = obj as MetaEventObject;
-      for (const line of evt.events) {
-        const pScore = matchEventPattern(line, primarySearch);
+      for (let e = 0; e < evt.events.length; e++) {
+        const pScore = matchEventPattern(evt.events[e], primarySearch);
         if (pScore > quality) quality = pScore;
       }
     }
@@ -546,9 +539,9 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
       return b.quality - a.quality;
     }
     if (a.obj.type !== b.obj.type) {
-      return a.obj.type.localeCompare(b.obj.type);
+      return a.obj.type < b.obj.type ? -1 : 1;
     }
-    return a.obj.cleanName.localeCompare(b.obj.cleanName);
+    return a.obj.cleanName < b.obj.cleanName ? -1 : a.obj.cleanName > b.obj.cleanName ? 1 : 0;
   });
 
   return matches;
@@ -556,13 +549,13 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
 
 export function handleGlobalSearch(allObjects: AnyMetaObject[], query: string | null | undefined): DocViewModel {
   const q = (query || '').trim();
-  if (!q || q.toLowerCase() === 'nothing') {
+  if (!q) {
     return {
       isAll: false,
       currentlyShown: 0,
       max: allObjects.length,
       contentHtml: '<div class="doc-list"></div>',
-      searchText: q && q.toLowerCase() !== 'nothing' ? q : '',
+      searchText: '',
       categories: [],
     };
   }
