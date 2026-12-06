@@ -224,9 +224,17 @@ export function getAsyncTokens(obj: AnyMetaObject): string | null {
 
 /** Marks the end of one entry; also used as the safe place to split a page into chunks. */
 export const DOC_CARD_END = '</table></div>';
+/** Size of server-rendered HTML before the rest is deferred to the client. */
+export const HEAD_BUDGET_BYTES = 120_000;
 
-const enhancedCardCache = new WeakMap<AnyMetaObject, string>();
-const cardFeaturesCache = new WeakMap<AnyMetaObject, HeightFeatures>();
+interface CachedFilterMeta {
+  plugin: { slug: string; label: string };
+  asyncTokens: string | null;
+  features: HeightFeatures;
+}
+
+const filterMetaCache = new WeakMap<AnyMetaObject, CachedFilterMeta>();
+const wrappedCardCache = new WeakMap<AnyMetaObject, string>();
 const untaggedCleanCache = new WeakMap<AnyMetaObject, string>();
 
 function getUntaggedCleanName(obj: AnyMetaObject): string {
@@ -238,24 +246,36 @@ function getUntaggedCleanName(obj: AnyMetaObject): string {
   return cached;
 }
 
+function getFilterMeta(obj: AnyMetaObject): CachedFilterMeta {
+  let meta = filterMetaCache.get(obj);
+  if (meta === undefined) {
+    const plugin = getPluginBucket(obj.plugin, obj.sourceFile);
+    const asyncTokens = getAsyncTokens(obj);
+    let features = obj.cardFeatures;
+    if (features === undefined) {
+      const enhanced = obj.htmlContent.includes('doc-card-actions')
+        ? obj.htmlContent
+        : enhanceDocCardHtml(obj.htmlContent);
+      features = estimateCardFeatures(enhanced);
+    }
+    meta = { plugin, asyncTokens, features };
+    filterMetaCache.set(obj, meta);
+  }
+  return meta;
+}
+
 export function wrapDocCard(obj: AnyMetaObject): string {
-  const plugin = getPluginBucket(obj.plugin, obj.sourceFile);
-  const asyncTokens = getAsyncTokens(obj);
-  let enhanced = enhancedCardCache.get(obj);
-  if (enhanced === undefined) {
-    enhanced = obj.htmlContent.includes('doc-card-actions')
+  let wrapped = wrappedCardCache.get(obj);
+  if (wrapped === undefined) {
+    const { plugin, asyncTokens, features } = getFilterMeta(obj);
+    const enhanced = obj.htmlContent.includes('doc-card-actions')
       ? obj.htmlContent
       : enhanceDocCardHtml(obj.htmlContent);
-    enhancedCardCache.set(obj, enhanced);
+    const asyncAttr = asyncTokens ? ` data-async="${asyncTokens}"` : '';
+    wrapped = `<div class="doc-card"${asyncAttr} data-plugin="${plugin.slug}" style="${featuresStyle(features)}">${enhanced}</div>`;
+    wrappedCardCache.set(obj, wrapped);
   }
-  // Height features drive the card's placeholder size before it is rendered (see card-height.ts).
-  let features: HeightFeatures | undefined = obj.cardFeatures ?? cardFeaturesCache.get(obj);
-  if (features === undefined) {
-    features = estimateCardFeatures(enhanced);
-    cardFeaturesCache.set(obj, features);
-  }
-  const asyncAttr = asyncTokens ? ` data-async="${asyncTokens}"` : '';
-  return `<div class="doc-card"${asyncAttr} data-plugin="${plugin.slug}" style="${featuresStyle(features)}">${enhanced}</div>`;
+  return wrapped;
 }
 
 function summarizeFilters(items: AnyMetaObject[]): {
@@ -266,16 +286,18 @@ function summarizeFilters(items: AnyMetaObject[]): {
   const asyncCounts: AsyncFilterCounts = { safe: 0, defer: 0, main: 0, unverified: 0 };
   const pluginMap = new Map<string, PluginFilterOption>();
 
-  for (const obj of items) {
-    const tokens = getAsyncTokens(obj);
+  for (let i = 0; i < items.length; i++) {
+    const { asyncTokens: tokens, plugin: bucket } = getFilterMeta(items[i]);
     if (tokens) {
       hasAsync = true;
-      if (tokens.includes('safe')) asyncCounts.safe++;
-      if (tokens.includes('defer')) asyncCounts.defer++;
-      if (tokens === 'main') asyncCounts.main++;
-      if (tokens === 'unverified') asyncCounts.unverified++;
+      if (tokens === 'safe') asyncCounts.safe++;
+      else if (tokens === 'defer') asyncCounts.defer++;
+      else if (tokens === 'safe defer') {
+        asyncCounts.safe++;
+        asyncCounts.defer++;
+      } else if (tokens === 'main') asyncCounts.main++;
+      else if (tokens === 'unverified') asyncCounts.unverified++;
     }
-    const bucket = getPluginBucket(obj.plugin, obj.sourceFile);
     let entry = pluginMap.get(bucket.slug);
     if (!entry) {
       entry = { slug: bucket.slug, label: bucket.label, count: 0 };
@@ -295,62 +317,152 @@ function summarizeFilters(items: AnyMetaObject[]): {
   };
 }
 
-function renderGroupedCards<T extends AnyMetaObject>(toDisplay: T[], categories: string[]): string {
-  let outText = '';
+interface StreamSplitResult {
+  headHtml: string;
+  hasRest: boolean;
+  buildRestHtml?: () => string;
+  restFeatures: string;
+  restExtraPx: number;
+}
+
+const WRAP_OVERHEAD_EST = 110;
+
+function renderGroupedCardsSplit<T extends AnyMetaObject>(
+  toDisplay: T[],
+  categories: string[],
+  allowSplit: boolean
+): StreamSplitResult {
+  const headParts: string[] = [];
+  const restItems: Array<string | T> = [];
+  let headBytes = 0;
+  let restBytes = 0;
+  let inRest = false;
+  const restSum: [number, number, number, number] = [0, 0, 0, 0];
+  let restExtraPx = 0;
+
+  const pushHeader = (hdr: string) => {
+    if (inRest) {
+      restItems.push(hdr);
+      restBytes += hdr.length + 1;
+      restExtraPx += 64;
+    } else {
+      headParts.push(hdr);
+      headBytes += hdr.length + 1;
+    }
+  };
+
+  const pushCard = (obj: T) => {
+    if (inRest) {
+      restItems.push(obj);
+      restBytes += obj.htmlContent.length + WRAP_OVERHEAD_EST;
+      const features = obj.cardFeatures ?? getFilterMeta(obj).features;
+      restSum[0] += features[0];
+      restSum[1] += features[1];
+      restSum[2] += features[2];
+      restSum[3] += features[3];
+      restExtraPx += 16;
+    } else {
+      const wrapped = wrapDocCard(obj);
+      headParts.push(wrapped);
+      headBytes += wrapped.length + 1;
+      if (allowSplit && headBytes >= HEAD_BUDGET_BYTES) {
+        inRest = true;
+      }
+    }
+  };
+
   if (categories.length > 1) {
     const entryIds = new Set<string>();
-    for (const o of toDisplay) {
-      entryIds.add(o.cleanName);
-      entryIds.add(encodeURIComponent(o.cleanName));
+    for (let i = 0; i < toDisplay.length; i++) {
+      const cn = toDisplay[i].cleanName;
+      entryIds.add(cn);
+      entryIds.add(encodeURIComponent(cn));
     }
     const categoryAnchor = (cat: string) => {
-      const linkable = encodeURIComponent(cat.toLowerCase());
-      return entryIds.has(linkable) || entryIds.has(cat.toLowerCase())
-        ? `category-${linkable}`
-        : linkable;
+      const low = cat.toLowerCase();
+      const linkable = encodeURIComponent(low);
+      return entryIds.has(linkable) || entryIds.has(low) ? `category-${linkable}` : linkable;
     };
 
     const isCollapsible = categories.length > 10;
-    outText += `<div class="categories_wrapper${isCollapsible ? ' categories_collapsible' : ''}">\n`;
-    outText += `  <div class="categories_header"><span class="categories_title">Categories</span><span class="categories_badge">${categories.length}</span></div>\n`;
-    outText += '  <div class="categories_container">\n';
-    outText += categories
+    let chipsHtml = `<div class="categories_wrapper${isCollapsible ? ' categories_collapsible' : ''}">\n`;
+    chipsHtml += `  <div class="categories_header"><span class="categories_title">Categories</span><span class="categories_badge">${categories.length}</span></div>\n`;
+    chipsHtml += '  <div class="categories_container">\n';
+    chipsHtml += categories
       .map((cat) => {
         const linkable = categoryAnchor(cat);
         const attrId = escapeHtmlAttr(linkable);
         return `    <a href="#${attrId}" data-category-chip="${attrId}" class="category_chip">${escapeForHTML(cat)}</a>`;
       })
       .join('\n');
-    outText += '\n  </div>\n';
+    chipsHtml += '\n  </div>\n';
     if (isCollapsible) {
-      outText += `  <button type="button" class="categories_toggle_btn" data-categories-toggle="1" aria-expanded="false">Show all ${categories.length} categories</button>\n`;
+      chipsHtml += `  <button type="button" class="categories_toggle_btn" data-categories-toggle="1" aria-expanded="false">Show all ${categories.length} categories</button>\n`;
     }
-    outText += '</div>\n';
+    chipsHtml += '</div>';
+    headParts.push(chipsHtml);
+    headBytes += chipsHtml.length + 1;
 
     const byCategory = new Map<string, T[]>();
-    for (const obj of toDisplay) {
+    for (let i = 0; i < toDisplay.length; i++) {
+      const obj = toDisplay[i];
       const grp = obj.groupingString || '(ERROR MISSING GROUP)';
       let list = byCategory.get(grp);
       if (!list) byCategory.set(grp, (list = []));
       list.push(obj);
     }
 
-    for (const cat of categories) {
+    for (let c = 0; c < categories.length; c++) {
+      const cat = categories[c];
       const linkable = categoryAnchor(cat);
       const attrId = escapeHtmlAttr(linkable);
-      outText += `<div class="category_header_block" data-category-header="${attrId}"><hr class="category_divider"><h4 class="category_title">Category: <a id="${attrId}" href="#${attrId}">${escapeForHTML(cat)}</a></h4></div>\n`;
+      pushHeader(
+        `<div class="category_header_block" data-category-header="${attrId}"><hr class="category_divider"><h4 class="category_title">Category: <a id="${attrId}" href="#${attrId}">${escapeForHTML(cat)}</a></h4></div>`
+      );
       const catObjs = byCategory.get(cat) || [];
-      const seenHtml = new Set<string>();
-      for (const obj of catObjs) {
-        if (seenHtml.has(obj.htmlContent)) continue;
-        seenHtml.add(obj.htmlContent);
-        outText += wrapDocCard(obj) + '\n';
+      const seenKeys = new Set<string>();
+      for (let j = 0; j < catObjs.length; j++) {
+        const obj = catObjs[j];
+        if (seenKeys.has(obj.cleanName)) continue;
+        seenKeys.add(obj.cleanName);
+        pushCard(obj);
       }
     }
   } else {
-    outText += toDisplay.map((o) => wrapDocCard(o)).join('\n');
+    for (let i = 0; i < toDisplay.length; i++) {
+      pushCard(toDisplay[i]);
+    }
   }
-  return outText;
+
+  if (restItems.length === 0 || headBytes + restBytes <= HEAD_BUDGET_BYTES * 1.5) {
+    if (restItems.length > 0) {
+      for (let i = 0; i < restItems.length; i++) {
+        const it = restItems[i];
+        headParts.push(typeof it === 'string' ? it : wrapDocCard(it));
+      }
+    }
+    return {
+      headHtml: `<div class="doc-list">\n${headParts.join('\n')}\n</div>`,
+      hasRest: false,
+      restFeatures: '0,0,0,0',
+      restExtraPx: 0,
+    };
+  }
+
+  return {
+    headHtml: `<div class="doc-list">\n${headParts.join('\n')}</div>`,
+    hasRest: true,
+    buildRestHtml: () => {
+      const out = new Array<string>(restItems.length);
+      for (let i = 0; i < restItems.length; i++) {
+        const it = restItems[i];
+        out[i] = typeof it === 'string' ? it : wrapDocCard(it);
+      }
+      return out.join('\n');
+    },
+    restFeatures: `${restSum[0]},${restSum[1]},${restSum[2]},${restSum[3]}`,
+    restExtraPx,
+  };
 }
 
 export function handleMetaPage<T extends AnyMetaObject>(
@@ -405,8 +517,8 @@ export function handleMetaPage<T extends AnyMetaObject>(
     const exactMatch = toDisplay.find((o) => {
       if (o.cleanName === cleanSearch) return true;
       if (inheritedExact && inheritedExact.has(o.cleanName)) return true;
-      if (o.type === 'Tag') {
-        const untagged = o.cleanName.replace(/tag\./g, '.');
+      if (o.type === 'Tag' || o.type === 'Mechanism') {
+        const untagged = getUntaggedCleanName(o);
         if (untagged === cleanSearch) return true;
         if (inheritedExact && inheritedExact.has(untagged)) return true;
       }
@@ -420,53 +532,72 @@ export function handleMetaPage<T extends AnyMetaObject>(
 
   const categories: string[] = [];
   const categorySet = new Set<string>();
-  for (const obj of toDisplay) {
-    const grp = obj.groupingString || '(ERROR MISSING GROUP)';
+  for (let i = 0; i < toDisplay.length; i++) {
+    const grp = toDisplay[i].groupingString || '(ERROR MISSING GROUP)';
     if (!categorySet.has(grp)) {
       categorySet.add(grp);
       categories.push(grp);
     }
   }
 
-  let outText = '<div class="doc-list">\n';
-  outText += renderGroupedCards(toDisplay, categories);
+  const filterSummary = toDisplay.length > 3 ? summarizeFilters(toDisplay) : {};
 
-  let deferredRelatedHtml: string | undefined;
   if (relatedMatches.length > 0) {
+    const baseCards = toDisplay.map((o) => wrapDocCard(o)).join('\n');
     const previewNames = relatedMatches
       .slice(0, 4)
       .map((m) => escapeForHTML(m.name))
       .join(', ');
     const moreSuffix = relatedMatches.length > 4 ? ', …' : '';
-    const relatedCardsHtml = relatedMatches.map((o) => wrapDocCard(o)).join('\n');
-    const shouldDeferRelated = relatedCardsHtml.length > 40_000;
-    outText += `<div class="related-matches-wrapper">\n`;
-    outText += `  <button type="button" class="related-matches-toggle" data-related-toggle="true" aria-expanded="false">`;
+    let estRelatedBytes = 0;
+    for (let i = 0; i < relatedMatches.length; i++) {
+      estRelatedBytes += relatedMatches[i].htmlContent.length + WRAP_OVERHEAD_EST;
+    }
+    const shouldDeferRelated = estRelatedBytes > 40_000;
+    let outText = `<div class="doc-list">\n${baseCards}\n<div class="related-matches-wrapper">\n`;
+    outText += `  <button type="button" class="related-matches-toggle" data-related-toggle="true" data-related-count="${relatedMatches.length}" aria-expanded="false">`;
     outText += `<span>Showing exact match &bull; Show <strong>${relatedMatches.length}</strong> other matching ${relatedMatches.length === 1 ? 'entry' : 'entries'} (${previewNames}${moreSuffix})</span>`;
     outText += `</button>\n`;
+    let buildDeferredRelatedHtml: (() => string) | undefined;
     if (shouldDeferRelated) {
-      outText += `  <div class="related-matches-body" hidden data-related-deferred="1"></div>\n</div>\n`;
-      deferredRelatedHtml = relatedCardsHtml;
+      outText += `  <div class="related-matches-body" hidden data-related-deferred="1"></div>\n</div>\n</div>`;
+      const relatedRef = relatedMatches;
+      buildDeferredRelatedHtml = () => relatedRef.map((o) => wrapDocCard(o)).join('\n');
     } else {
-      outText += `  <div class="related-matches-body" hidden>\n`;
-      outText += relatedCardsHtml;
-      outText += `\n  </div>\n</div>\n`;
+      const relatedCardsHtml = relatedMatches.map((o) => wrapDocCard(o)).join('\n');
+      outText += `  <div class="related-matches-body" hidden>\n${relatedCardsHtml}\n  </div>\n</div>\n</div>`;
     }
+    return {
+      isAll: !cleanSearch,
+      currentlyShown: toDisplay.length,
+      max: objects.length,
+      contentHtml: outText,
+      preSplitHeadHtml: outText,
+      preSplitHasRest: false,
+      preSplitRestFeatures: '0,0,0,0',
+      preSplitRestExtraPx: 0,
+      searchText: search || null,
+      categories,
+      relatedMatchesCount: relatedMatches.length,
+      buildDeferredRelatedHtml,
+      ...filterSummary,
+    };
   }
 
-  outText += '</div>';
-
-  const filterSummary = toDisplay.length > 3 ? summarizeFilters(toDisplay) : {};
+  const split = renderGroupedCardsSplit(toDisplay, categories, true);
 
   return {
     isAll: !cleanSearch,
     currentlyShown: toDisplay.length,
     max: objects.length,
-    contentHtml: outText,
+    contentHtml: '',
+    preSplitHeadHtml: split.headHtml,
+    preSplitHasRest: split.hasRest,
+    preSplitBuildRestHtml: split.buildRestHtml,
+    preSplitRestFeatures: split.restFeatures,
+    preSplitRestExtraPx: split.restExtraPx,
     searchText: search || null,
     categories,
-    relatedMatchesCount: relatedMatches.length > 0 ? relatedMatches.length : undefined,
-    deferredRelatedHtml,
     ...filterSummary,
   };
 }
@@ -506,16 +637,23 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
       quality = getMatchQuality(obj.searchHelper, searchLow, searchLowWords);
     }
 
-    if (quality < 9 && inheritedSet && (obj.type === 'Tag' || obj.type === 'Mechanism')) {
+    if (quality < 10 && primarySearch.includes('.') && (obj.type === 'Tag' || obj.type === 'Mechanism')) {
       const untagged = getUntaggedCleanName(obj);
-      if (inheritedSet.has(obj.cleanName) || inheritedSet.has(untagged)) {
+      if (untagged === primarySearch) {
+        quality = 10;
+      } else if (quality < 9 && untagged.startsWith(primarySearch)) {
         quality = 9;
-      } else if (quality < 8) {
-        for (let t = 0; t < inheritedTargets.length; t++) {
-          const target = inheritedTargets[t];
-          if (obj.cleanName.startsWith(target) || untagged.startsWith(target)) {
-            quality = 8;
-            break;
+      }
+      if (quality < 9 && inheritedSet) {
+        if (inheritedSet.has(obj.cleanName) || inheritedSet.has(untagged)) {
+          quality = 9;
+        } else if (quality < 8) {
+          for (let t = 0; t < inheritedTargets.length; t++) {
+            const target = inheritedTargets[t];
+            if (obj.cleanName.startsWith(target) || untagged.startsWith(target)) {
+              quality = 8;
+              break;
+            }
           }
         }
       }
@@ -562,39 +700,113 @@ export function handleGlobalSearch(allObjects: AnyMetaObject[], query: string | 
 
   const matches = searchAllObjects(allObjects, q);
 
-  let outText = '<div class="doc-list">';
-  if (matches.length > 0) {
-    let lastQuality = -1;
-    let lastType = '';
-
-    for (const match of matches) {
-      if (match.quality !== lastQuality) {
-        lastQuality = match.quality;
-        lastType = '';
-        const qualityName = SEARCH_QUALITY_NAMES[match.quality] || 'Matched';
-        outText += `<div class="category_header_block" data-category-header="q${match.quality}"><h4 class="category_title mt-4 mb-2">${qualityName} Results</h4></div>`;
-      }
-      if (match.obj.type !== lastType) {
-        lastType = match.obj.type;
-        outText += `<div class="category_header_block" data-category-header="q${match.quality}-${lastType}"><h4 class="category_title mt-3 mb-2">${lastType}</h4></div>`;
-      }
-      outText += wrapDocCard(match.obj);
-    }
-  } else {
-    outText += `<div class="my-8 px-6 py-8 rounded-xl bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-sm text-sm font-medium text-center max-w-md mx-auto">
+  if (matches.length === 0) {
+    const emptyHtml = `<div class="doc-list"><div class="my-8 px-6 py-8 rounded-xl bg-[var(--card-bg)] border border-[var(--table-border)] text-[var(--text-muted)] shadow-sm text-sm font-medium text-center max-w-md mx-auto">
       No documentation entries found matching &ldquo;<strong>${escapeForHTML(q)}</strong>&rdquo;.
-    </div>`;
+    </div></div>`;
+    return {
+      isAll: false,
+      currentlyShown: 0,
+      max: allObjects.length,
+      contentHtml: emptyHtml,
+      preSplitHeadHtml: emptyHtml,
+      preSplitHasRest: false,
+      preSplitRestFeatures: '0,0,0,0',
+      preSplitRestExtraPx: 0,
+      searchText: q,
+      categories: [],
+    };
   }
-  outText += '</div>';
 
-  const matchedObjs = matches.map((m) => m.obj);
+  const headParts: string[] = [];
+  const restItems: Array<string | AnyMetaObject> = [];
+  let headBytes = 0;
+  let restBytes = 0;
+  let inRest = false;
+  const restSum: [number, number, number, number] = [0, 0, 0, 0];
+  let restExtraPx = 0;
+
+  let lastQuality = -1;
+  let lastType = '';
+  const matchedObjs: AnyMetaObject[] = new Array(matches.length);
+
+  for (let i = 0; i < matches.length; i++) {
+    const match = matches[i];
+    matchedObjs[i] = match.obj;
+    if (match.quality !== lastQuality) {
+      lastQuality = match.quality;
+      lastType = '';
+      const qualityName = SEARCH_QUALITY_NAMES[match.quality] || 'Matched';
+      const qHdr = `<div class="category_header_block" data-category-header="q${match.quality}"><h4 class="category_title mt-4 mb-2">${qualityName} Results</h4></div>`;
+      if (inRest) {
+        restItems.push(qHdr);
+        restBytes += qHdr.length;
+        restExtraPx += 64;
+      } else {
+        headParts.push(qHdr);
+        headBytes += qHdr.length;
+      }
+    }
+    if (match.obj.type !== lastType) {
+      lastType = match.obj.type;
+      const tHdr = `<div class="category_header_block" data-category-header="q${match.quality}-${lastType}"><h4 class="category_title mt-3 mb-2">${lastType}</h4></div>`;
+      if (inRest) {
+        restItems.push(tHdr);
+        restBytes += tHdr.length;
+        restExtraPx += 64;
+      } else {
+        headParts.push(tHdr);
+        headBytes += tHdr.length;
+      }
+    }
+    if (inRest) {
+      restItems.push(match.obj);
+      restBytes += match.obj.htmlContent.length + WRAP_OVERHEAD_EST;
+      const features = match.obj.cardFeatures ?? getFilterMeta(match.obj).features;
+      restSum[0] += features[0];
+      restSum[1] += features[1];
+      restSum[2] += features[2];
+      restSum[3] += features[3];
+      restExtraPx += 16;
+    } else {
+      const wrapped = wrapDocCard(match.obj);
+      headParts.push(wrapped);
+      headBytes += wrapped.length;
+      if (headBytes >= HEAD_BUDGET_BYTES) {
+        inRest = true;
+      }
+    }
+  }
+
   const filterSummary = matchedObjs.length > 3 ? summarizeFilters(matchedObjs) : {};
+  const shouldSplit = restItems.length > 0 && headBytes + restBytes > HEAD_BUDGET_BYTES * 1.5;
+
+  if (!shouldSplit && restItems.length > 0) {
+    for (let i = 0; i < restItems.length; i++) {
+      const it = restItems[i];
+      headParts.push(typeof it === 'string' ? it : wrapDocCard(it));
+    }
+  }
 
   return {
     isAll: false,
     currentlyShown: matches.length,
     max: allObjects.length,
-    contentHtml: outText,
+    contentHtml: '',
+    preSplitHeadHtml: `<div class="doc-list">${headParts.join('')}</div>`,
+    preSplitHasRest: shouldSplit,
+    preSplitBuildRestHtml: shouldSplit
+      ? () => {
+          const out = new Array<string>(restItems.length);
+          for (let i = 0; i < restItems.length; i++) {
+            const it = restItems[i];
+            out[i] = typeof it === 'string' ? it : wrapDocCard(it);
+          }
+          return out.join('');
+        }
+      : undefined,
+    preSplitRestFeatures: shouldSplit ? `${restSum[0]},${restSum[1]},${restSum[2]},${restSum[3]}` : '0,0,0,0',
+    preSplitRestExtraPx: shouldSplit ? restExtraPx : 0,
     searchText: q,
     categories: [],
     ...filterSummary,

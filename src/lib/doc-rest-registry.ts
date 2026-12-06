@@ -58,6 +58,7 @@ export function restCardMatches(
 
 function splitRestHtml(html: string, chunkBytes: number): string[] {
   const parts: string[] = [];
+  const relatedStart = html.indexOf('<div class="related-matches-wrapper">');
   let start = 0;
   while (start < html.length) {
     if (html.length - start <= chunkBytes) {
@@ -65,7 +66,11 @@ function splitRestHtml(html: string, chunkBytes: number): string[] {
       break;
     }
     const cut = html.indexOf(CARD_END, start + chunkBytes);
-    const end = cut === -1 ? html.length : cut + CARD_END.length;
+    if (cut === -1 || (relatedStart !== -1 && cut >= relatedStart)) {
+      parts.push(html.slice(start));
+      break;
+    }
+    const end = cut + CARD_END.length;
     parts.push(html.slice(start, end));
     start = end;
   }

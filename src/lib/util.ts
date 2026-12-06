@@ -99,6 +99,27 @@ export function stripMetaLinksToText(raw: string): string {
   return out;
 }
 
+export function encodePathSegment(segment: string): string {
+  // WHATWG URL parsers collapse bare `.` / `..` AND single-encoded `%2E` / `%2E%2E` as dot-segments.
+  // Double-encoding survives URL resolution and is decoded cleanly by `fixID` and `decodePathSegment`.
+  if (segment === ".") return "%252E";
+  if (segment === "..") return "%252E%252E";
+  return encodeURIComponent(segment);
+}
+
+export function decodePathSegment(segment: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+  const low = decoded.toLowerCase();
+  if (low === "%2e") return ".";
+  if (low === "%2e%2e") return "..";
+  return decoded;
+}
+
 export function normalizeID(id: string | null | undefined): string | null {
   if (!id) return null;
   // Typed with the Russian layout by mistake ("ыше" -> "sit"): the meta has no Cyrillic text to match.

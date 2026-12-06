@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Zap, Layers, ListFilter, X, Search } from 'lucide-react';
 import type { AsyncFilterCounts, PluginFilterOption } from '@/lib/types';
 import { fixInputLayout } from '@/lib/keyboard-layout';
-import { doFlashFor } from '@/lib/flasher';
+import { doFlashFor, tryFlushPendingFlash } from '@/lib/flasher';
 import { getDocRestController, restCardMatches } from '@/lib/doc-rest-registry';
 
 interface DocFilterBarProps {
@@ -69,7 +69,7 @@ export function DocFilterBar({
   const isObjectTypes = basePath.includes('/ObjectTypes');
   const deferLabel = isObjectTypes ? 'Partial Async' : 'Deferrable';
 
-  // Reset filters when route / search changes
+  // Reset filters when route / search changes, and flush any deep #hash that arrived while streaming SSR
   useEffect(() => {
     setAsyncFilter('');
     setPluginFilter('');
@@ -77,6 +77,7 @@ export function DocFilterBar({
     setActiveCategories(toDefaultCategoryItems(categories));
     setCatOpen(false);
     setCatQuery('');
+    tryFlushPendingFlash();
   }, [basePath, searchText, categories]);
 
   const syncDomFilters = useCallback(() => {

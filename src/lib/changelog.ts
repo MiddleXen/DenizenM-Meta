@@ -166,10 +166,16 @@ export async function buildChangelog(
     })
   );
 
+  const prevSourceByRepo = new Map(
+    (prev.changelog?.sources || []).map((src) => [src.repo, src])
+  );
   const sources: SourceState[] = parsed.map((s) => {
     const sha = index.sourceCommits[s.url];
     const head = feeds.get(s.url)?.find((c) => c.sha === sha);
-    return { repo: s.repo, branch: s.branch, sha, date: head?.date };
+    const prevSrc = prevSourceByRepo.get(s.repo);
+    const prevDate = prevSrc && prevSrc.sha === sha ? prevSrc.date : undefined;
+    const recentDate = prev.changelog?.recentCommits?.[s.repo]?.find((c) => c.sha === sha)?.date;
+    return { repo: s.repo, branch: s.branch, sha, date: head?.date ?? prevDate ?? recentDate };
   });
 
   const recentCommits: Record<string, CommitInfo[]> = {};

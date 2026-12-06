@@ -74,7 +74,10 @@ export function ThemeProvider({
 
     const root = document.documentElement;
     if (resolved === initialTheme && root.getAttribute('data-theme') === resolved) {
-      root.style.colorScheme = resolved === 'light' ? 'light' : 'dark';
+      const expectedScheme = resolved === 'light' ? 'light' : 'dark';
+      if (root.style.colorScheme !== expectedScheme) {
+        root.style.colorScheme = expectedScheme;
+      }
       return;
     }
     applyTheme(resolved);

@@ -1,11 +1,11 @@
-import { MetaDocsData, MetaEventObject, MetaObjectTypeObject, MetaTagObject } from './types';
+import { MetaDocsData, MetaEventObject, MetaMechanismObject, MetaObjectTypeObject, MetaTagObject } from './types';
 import {
   getCommandAsyncStatus,
   getTagAsyncStatus,
   getObjectTypeAsyncStatus,
 } from './async-safety';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
-import { stripMetaLinksToText } from './util';
+import { encodePathSegment, stripMetaLinksToText } from './util';
 
 export type SuggestionType = 'Command' | 'Tag' | 'Event' | 'Mechanism' | 'Action' | 'Language' | 'ObjectType';
 
@@ -43,7 +43,7 @@ const CODE_TO_TYPE: Record<string, SuggestionType> = {
 };
 
 export function hrefForSuggestion(type: SuggestionType, cleanName: string): string {
-  const enc = encodeURIComponent(cleanName);
+  const enc = encodePathSegment(cleanName);
   switch (type) {
     case 'Command':
       return `/Docs/Commands/${enc}`;
@@ -148,6 +148,14 @@ export function buildSuggestionsFromDocs(docs: MetaDocsData): SearchSuggestion[]
         if (!keywords.includes('async')) keywords.push('async');
         if (!keywords.includes('async-safe')) keywords.push('async-safe');
       }
+    } else if (obj.type === 'Mechanism') {
+      const mech = obj as MetaMechanismObject;
+      if (mech.mechObject && mech.mechObject.toLowerCase().endsWith('tag')) {
+        const untaggedBase = mech.mechObject.slice(0, -'tag'.length);
+        const untaggedFull = untaggedBase + '.' + mech.mechName;
+        if (!keywords.includes(untaggedFull)) keywords.push(untaggedFull);
+        if (!keywords.includes(untaggedBase)) keywords.push(untaggedBase);
+      }
     } else if (obj.type === 'ObjectType') {
       const ot = obj as MetaObjectTypeObject;
       const otAsync = getObjectTypeAsyncStatus(ot.typeName || ot.cleanName, ot.sourceFile);
@@ -210,16 +218,21 @@ function buildNormalizedEntry(item: SearchSuggestion): NormalizedSuggestion {
   const n = rawNameLow.replace(/^<|>$/g, '');
   const d = item.description.toLowerCase();
   const keywords = (item.keywords || []).map((k) => k.toLowerCase());
+  const untaggedClean = c.replace(/tag\./g, '.');
+  const untaggedName = n.replace(/tag\./g, '.');
+  const extraUntagged =
+    (untaggedClean !== c ? ` ${untaggedClean}` : '') +
+    (untaggedName !== n && untaggedName !== untaggedClean ? ` ${untaggedName}` : '');
   const entry: NormalizedSuggestion = {
     item,
     typeLow: item.type.toLowerCase(),
     c,
     n,
     d,
-    untaggedClean: c.replace(/tag\./g, '.'),
-    untaggedName: n.replace(/tag\./g, '.'),
+    untaggedClean,
+    untaggedName,
     keywords,
-    combined: `${c} ${n} ${d} ${keywords.join(' ')}`,
+    combined: `${c} ${n}${extraUntagged} ${d} ${keywords.join(' ')}`,
   };
   if (item.type === 'Event') {
     const lines = [rawNameLow, ...keywords.filter((k) => k.includes(' '))];
@@ -393,10 +406,8 @@ export function filterSuggestions(
         const word = words[w];
         if (inClean && !c.includes(word) && !untaggedClean.includes(word)) inClean = false;
         if (inName && !n.includes(word) && !untaggedName.includes(word)) inName = false;
-        if (!combined.includes(word)) {
-          inCombined = false;
-          break;
-        }
+        if (inCombined && !combined.includes(word)) inCombined = false;
+        if (!inClean && !inName && !inCombined) break;
       }
 
       if (inClean || inName) {

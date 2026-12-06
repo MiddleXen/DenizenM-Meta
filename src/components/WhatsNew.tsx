@@ -115,6 +115,11 @@ export function WhatsNewProvider({ status, children }: { status: MetaStatus | nu
   const [isOpen, setIsOpen] = useState(false);
   const [hasUnseen, setHasUnseen] = useState(false);
 
+  // Set version synchronously on client so child focus/prefetch hooks never race ahead with an unversioned URL.
+  if (typeof window !== 'undefined' && status?.generatedAt) {
+    setSuggestionsVersion(status.generatedAt);
+  }
+
   useEffect(() => {
     if (status?.generatedAt) {
       setSuggestionsVersion(status.generatedAt);

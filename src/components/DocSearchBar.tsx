@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Search, X } from 'lucide-react';
 import { SearchAutocomplete, preloadSuggestions } from './SearchAutocomplete';
 import { fixInputLayout } from '@/lib/keyboard-layout';
+import { encodePathSegment } from '@/lib/util';
 
 interface DocSearchBarProps {
   basePath: string;
@@ -82,7 +83,7 @@ export function DocSearchBar({ basePath, placeholder, initialValue }: DocSearchB
     } else if (e.key === 'Enter') {
       setIsOpen(false);
       const trimmed = filterValue.trim();
-      const target = trimmed ? `${basePath}/${encodeURIComponent(trimmed)}` : basePath;
+      const target = trimmed ? `${basePath}/${encodePathSegment(trimmed)}` : basePath;
       if (typeof window !== 'undefined' && window.location.pathname !== target) {
         window.dispatchEvent(new CustomEvent('agy:nav-start'));
       }

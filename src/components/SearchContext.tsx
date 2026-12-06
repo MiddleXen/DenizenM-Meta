@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { decodePathSegment, encodePathSegment } from '@/lib/util';
 
 interface SearchContextType {
   searchValue: string;
@@ -24,11 +25,9 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
     if (pathname.toLowerCase().startsWith('/docs/search/')) {
       const rest = pathname.slice('/Docs/Search/'.length);
       if (rest) {
-        try {
-          setSearchValue(decodeURIComponent(rest));
-        } catch {
-          setSearchValue(rest);
-        }
+        setSearchValue(decodePathSegment(rest));
+      } else {
+        setSearchValue('');
       }
     } else {
       setSearchValue('');
@@ -41,7 +40,7 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
     if (!trimmed) {
       return;
     }
-    const target = `/Docs/Search/${encodeURIComponent(trimmed)}`;
+    const target = `/Docs/Search/${encodePathSegment(trimmed)}`;
     if (typeof window !== 'undefined' && window.location.pathname !== target) {
       window.dispatchEvent(new CustomEvent('agy:nav-start'));
     }

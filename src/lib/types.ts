@@ -184,4 +184,12 @@ export interface DocViewModel {
   relatedMatchesCount?: number;
   /** Large related-matches HTML deferred out of initial SSR to be loaded on toggle click. */
   deferredRelatedHtml?: string;
+  /** Lazy builder for large deferred related-matches HTML so SSR never wraps hundreds of hidden cards. */
+  buildDeferredRelatedHtml?: () => string;
+  /** Pre-split head HTML & lazy rest builder computed in one pass without wrapping or re-scanning rest HTML. */
+  preSplitHeadHtml?: string;
+  preSplitHasRest?: boolean;
+  preSplitBuildRestHtml?: () => string;
+  preSplitRestFeatures?: string;
+  preSplitRestExtraPx?: number;
 }

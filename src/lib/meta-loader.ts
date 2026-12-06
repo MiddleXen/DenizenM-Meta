@@ -20,6 +20,7 @@ import {
   escapeForHTML,
   escapeHtmlAttr,
   escapeQuickSimple,
+  stripMetaLinksToText,
   urlSafe,
 } from './util';
 import {
@@ -152,7 +153,7 @@ export function generateEventExplainer(line: string): string {
       part = part.slice(1);
     }
     let afterPart = '';
-    while (part.endsWith(')')) {
+    while (part.endsWith(')') && spans > 0) {
       afterPart += ')</span>';
       spans--;
       part = part.slice(0, -1);
@@ -162,7 +163,7 @@ export function generateEventExplainer(line: string): string {
       possessiveSuffix = "'s";
       part = part.slice(0, -2);
     }
-    if (part.endsWith('>')) {
+    if (part.endsWith('>') && spans > 0) {
       afterPart = '&gt;</span>' + possessiveSuffix + afterPart;
       spans--;
       part = part.slice(0, -1);
@@ -585,6 +586,11 @@ export function buildSearchables(obj: BaseMetaObject): SearchableHelpers {
   } else if (obj.type === 'Mechanism') {
     const mech = obj as MetaMechanismObject;
     if (mech.mechName) perfectMatches.push(mech.mechName);
+    if (mech.mechObject && mech.mechObject.toLowerCase().endsWith('tag')) {
+      const untaggedPrefix = mech.mechObject.slice(0, -'tag'.length);
+      perfectMatches.push(untaggedPrefix + '.' + mech.mechName);
+      synonyms.push(untaggedPrefix);
+    }
     if (mech.mechObject) strongs.push(mech.mechObject);
     if (mech.input) decents.push(mech.input);
     if (mech.description) decents.push(mech.description);
@@ -1425,7 +1431,13 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         html += tableLine('default', 'Full Description', cmd.description, true);
         html += tableLine('default', 'Related Tags', htmlizeTags(cmd.tags, tagLookup), false);
         for (const usage of cmd.usages) {
-          html += tableLine('default', 'Usage Example', highlight('# ' + usage), false);
+          const cleanedUsage = usage.includes('<@link')
+            ? usage
+                .split('\n')
+                .map((line, idx) => (idx === 0 || line.trimStart().startsWith('#') ? stripMetaLinksToText(line) : line))
+                .join('\n')
+            : usage;
+          html += tableLine('default', 'Usage Example', highlight('# ' + cleanedUsage), false);
         }
         break;
       }
@@ -1675,6 +1687,9 @@ const STRIPPED_OBJECT_KEYS = new Set([
   // Duplicates / build-only fields (aliases are restored on load by normalizeLoadedObject)
   'searchName',
   'cleanedName',
+  'tagFull',
+  'afterDotCleaned',
+  'cleanEvents',
   'commandName',
   'langName',
   'typeName',
@@ -1702,9 +1717,25 @@ function stripBuildOnlyFields<T extends BaseMetaObject>(rec: Record<string, T>):
   const out: Record<string, T> = {};
   for (const [k, v] of Object.entries(rec)) {
     const slim: Record<string, unknown> = {};
+    const descVal = (v as { description?: string }).description;
+    const descLow = descVal ? descVal.toLowerCase() : '';
+    const srcLow = v.sourceFile ? v.sourceFile.toLowerCase() : '';
     for (const [prop, val] of Object.entries(v)) {
       if (STRIPPED_OBJECT_KEYS.has(prop)) continue;
       if (val === '' || val === undefined || (Array.isArray(val) && val.length === 0)) continue;
+      if (prop === 'searchHelper' && val && typeof val === 'object') {
+        const sh = val as SearchableHelpers;
+        const compactSh: Partial<SearchableHelpers> = {};
+        if (sh.perfectMatches.length > 0) compactSh.perfectMatches = sh.perfectMatches;
+        if (sh.synonyms.length > 0) compactSh.synonyms = sh.synonyms;
+        if (sh.strongs.length > 0) compactSh.strongs = sh.strongs;
+        const decents = descLow ? sh.decents.filter((s) => s !== descLow) : sh.decents;
+        if (decents.length > 0) compactSh.decents = decents;
+        const backups = srcLow ? sh.backups.filter((s) => s !== srcLow) : sh.backups;
+        if (backups.length > 0) compactSh.backups = backups;
+        slim[prop] = compactSh;
+        continue;
+      }
       slim[prop] = val;
     }
     out[k] = slim as T;
@@ -1747,6 +1778,19 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
     if (!obj.searchHelper.decents) obj.searchHelper.decents = [];
     if (!obj.searchHelper.backups) obj.searchHelper.backups = [];
   }
+  const descVal = (obj as { description?: string }).description;
+  if (descVal) {
+    const descLow = descVal.toLowerCase();
+    if (obj.searchHelper.decents.length === 0 || !obj.searchHelper.decents.includes(descLow)) {
+      obj.searchHelper.decents.push(descLow);
+    }
+  }
+  if (obj.sourceFile) {
+    const srcLow = obj.sourceFile.toLowerCase();
+    if (obj.searchHelper.backups.length === 0 || !obj.searchHelper.backups.includes(srcLow)) {
+      obj.searchHelper.backups.push(srcLow);
+    }
+  }
   if (obj.type === 'Command') {
     const cmd = obj as unknown as MetaCommandObject;
     if (!cmd.commandName) cmd.commandName = obj.name;
@@ -1754,6 +1798,10 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
     const tag = obj as unknown as MetaTagObject;
     if (!tag.cleanedName) tag.cleanedName = obj.cleanName;
     if (!tag.tagFull) tag.tagFull = obj.name;
+    if (!tag.afterDotCleaned) {
+      const dot = obj.cleanName.indexOf('.');
+      tag.afterDotCleaned = dot !== -1 ? obj.cleanName.slice(dot + 1) : obj.cleanName;
+    }
   } else if (obj.type === 'Mechanism') {
     const mech = obj as unknown as MetaMechanismObject;
     if (!mech.fullName) mech.fullName = obj.name;
@@ -1763,8 +1811,10 @@ function normalizeLoadedObject<T extends BaseMetaObject>(obj: T): T {
   } else if (obj.type === 'ObjectType') {
     const ot = obj as unknown as MetaObjectTypeObject;
     if (!ot.typeName) ot.typeName = obj.name;
-  } else if (obj.type === 'Event' && !(obj as unknown as MetaEventObject).cleanEvents) {
-    (obj as unknown as MetaEventObject).cleanEvents = [];
+  } else if (obj.type === 'Event') {
+    const evt = obj as unknown as MetaEventObject;
+    if (!evt.events) evt.events = [];
+    if (!evt.cleanEvents) evt.cleanEvents = evt.events.map((s) => s.toLowerCase().replace(/[<>'()]/g, ''));
   } else if (obj.type === 'Action') {
     const act = obj as unknown as MetaActionObject;
     if (!act.actions) act.actions = [];

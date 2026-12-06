@@ -3,7 +3,14 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Check } from 'lucide-react';
-import { autoflash, clearPendingFlash, doFlashFor, initFlasher } from '@/lib/flasher';
+import {
+  autoflash,
+  clearPendingFlash,
+  doFlashFor,
+  ensureDeferredRelatedLoaded,
+  initFlasher,
+  syncRelatedToggleState,
+} from '@/lib/flasher';
 
 async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
@@ -113,39 +120,22 @@ export function FlasherInit() {
         e.preventDefault();
         const wrapper = relatedBtn.closest('.related-matches-wrapper');
         const body = wrapper?.querySelector('.related-matches-body') as HTMLElement | null;
-        if (body) {
+        if (wrapper && body) {
           if (body.dataset.relatedDeferred === '1') {
             if (body.dataset.relatedLoading === '1') return;
-            const root = wrapper?.closest('[data-related-rest-url]') as HTMLElement | null;
-            const restUrl = root?.dataset.relatedRestUrl;
-            if (restUrl) {
-              body.dataset.relatedLoading = '1';
-              const labelSpan = relatedBtn.querySelector('span');
-              const prevHtml = labelSpan ? labelSpan.innerHTML : '';
-              if (labelSpan) labelSpan.textContent = 'Loading other matching entries…';
-              try {
-                const res = await fetch(restUrl);
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const html = await res.text();
-                body.innerHTML = html;
-                delete body.dataset.relatedDeferred;
-                delete body.dataset.relatedLoading;
-                if (labelSpan && prevHtml) labelSpan.innerHTML = prevHtml;
-                body.hidden = false;
-                relatedBtn.setAttribute('aria-expanded', 'true');
-                relatedBtn.classList.add('is-open');
-              } catch {
-                delete body.dataset.relatedLoading;
-                if (labelSpan && prevHtml) labelSpan.innerHTML = prevHtml;
-                showToast('Failed to load other matching entries — click to retry');
-              }
+            const ok = await ensureDeferredRelatedLoaded(wrapper);
+            if (!ok) {
+              showToast('Failed to load other matching entries — click to retry');
               return;
             }
+            if (!body.isConnected) return;
+            body.hidden = false;
+            syncRelatedToggleState(wrapper, true);
+            return;
           }
           const willShow = Boolean(body.hidden);
           body.hidden = !willShow;
-          relatedBtn.setAttribute('aria-expanded', String(willShow));
-          relatedBtn.classList.toggle('is-open', willShow);
+          syncRelatedToggleState(wrapper, willShow);
         }
         return;
       }
@@ -213,7 +203,7 @@ export function FlasherInit() {
         try {
           const url = new URL(anchor.href, window.location.origin);
           if (url.origin === window.location.origin) {
-            if (url.pathname === window.location.pathname && url.hash.length > 1) {
+            if (url.pathname.toLowerCase() === window.location.pathname.toLowerCase() && url.hash.length > 1) {
               doFlashFor(url.hash.slice(1), e);
               return;
             }

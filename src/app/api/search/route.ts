@@ -36,7 +36,9 @@ const TYPE_ALIASES: Record<string, SuggestionType> = {
   objecttype: 'ObjectType',
   objecttypes: 'ObjectType',
   'object-type': 'ObjectType',
+  'object-types': 'ObjectType',
   type: 'ObjectType',
+  types: 'ObjectType',
 };
 
 const DEFAULT_LIMIT = 25;

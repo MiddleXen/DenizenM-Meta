@@ -1,6 +1,6 @@
 import { cache } from 'react';
 import type { Metadata } from 'next';
-import { DOC_CARD_END, getMetaDocs, handleGlobalSearch, handleMetaPage } from './meta-store';
+import { DOC_CARD_END, HEAD_BUDGET_BYTES, getMetaDocs, handleGlobalSearch, handleMetaPage } from './meta-store';
 import { getMatchQuality } from './meta-loader';
 import {
   getCommandAsyncStatus,
@@ -29,14 +29,16 @@ export function isDocKind(v: string | null | undefined): v is DocKind {
   return !!v && (DOC_KINDS as readonly string[]).includes(v);
 }
 
-/** Size of server-rendered HTML before the rest is deferred to the client. */
-const HEAD_BUDGET_BYTES = 120_000;
 const MAX_CACHE_ENTRIES = 120;
 /**
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
  */
-const REST_FORMAT = '12';
+export const REST_FORMAT = '13';
+
+export function metaVersionFor(docs: MetaDocsData): string {
+  return String(docs.lastReload || '0').replace(/\W/g, '');
+}
 
 const LIST_START = '<div class="doc-list">';
 const LIST_END = '</div>';
@@ -44,12 +46,27 @@ const LIST_END = '</div>';
 export interface SplitDocModel extends DocViewModel {
   headHtml: string;
   restHtml: string;
+  /** True when `/api/doc-rest` has deferred content (may be materialized lazily on first `/api/doc-rest` hit). */
+  hasRest: boolean;
   /** True when `restHtml` holds collapsed related-matches cards to be loaded on toggle click. */
   restIsRelated?: boolean;
   /** Summed height features ("r,c,p,x") of `restHtml`, see card-height.ts; reserved before the rest loads. */
   restEstFeatures: string;
   /** Fixed part of the rest's height: card gaps and category headers. */
   restEstExtraPx: number;
+}
+
+const restBuilders = new WeakMap<SplitDocModel, () => string>();
+
+/** Materializes `model.restHtml` lazily on first `/api/doc-rest` request so SSR never joins megabytes of off-screen HTML. */
+export function getRestHtml(model: SplitDocModel): string {
+  if (model.restHtml) return model.restHtml;
+  const builder = restBuilders.get(model);
+  if (builder) {
+    restBuilders.delete(model);
+    model.restHtml = builder();
+  }
+  return model.restHtml;
 }
 
 const CARD_FEATURES_RE = new RegExp(`<div class="doc-card"[^>]* ${FEATURES_STYLE_RE_SRC}`, 'g');
@@ -326,17 +343,43 @@ export async function getDocModel(kind: DocKind, id: string | null): Promise<Spl
 
   const model = buildModel(docs, kind, id);
   let result: SplitDocModel;
-  if (model.deferredRelatedHtml) {
+  if (model.buildDeferredRelatedHtml || model.deferredRelatedHtml) {
+    const builder = model.buildDeferredRelatedHtml;
     result = {
       ...model,
       contentHtml: '',
       deferredRelatedHtml: undefined,
-      headHtml: model.contentHtml,
-      restHtml: model.deferredRelatedHtml,
+      buildDeferredRelatedHtml: undefined,
+      preSplitHeadHtml: undefined,
+      preSplitHasRest: undefined,
+      preSplitBuildRestHtml: undefined,
+      headHtml: model.preSplitHeadHtml ?? model.contentHtml,
+      restHtml: model.deferredRelatedHtml ?? '',
+      hasRest: true,
       restIsRelated: true,
       restEstFeatures: '',
       restEstExtraPx: 0,
     };
+    if (builder && !result.restHtml) restBuilders.set(result, builder);
+  } else if (model.preSplitHeadHtml !== undefined) {
+    const builder = model.preSplitBuildRestHtml;
+    const hasRest = Boolean(model.preSplitHasRest);
+    result = {
+      ...model,
+      contentHtml: '',
+      deferredRelatedHtml: undefined,
+      buildDeferredRelatedHtml: undefined,
+      preSplitHeadHtml: undefined,
+      preSplitHasRest: undefined,
+      preSplitBuildRestHtml: undefined,
+      headHtml: model.preSplitHeadHtml,
+      restHtml: '',
+      hasRest,
+      restIsRelated: false,
+      restEstFeatures: model.preSplitRestFeatures ?? '0,0,0,0',
+      restEstExtraPx: model.preSplitRestExtraPx ?? 0,
+    };
+    if (builder && hasRest) restBuilders.set(result, builder);
   } else {
     const { head, rest } = splitContent(model.contentHtml);
     const restEst = estimateRest(rest);
@@ -344,8 +387,10 @@ export async function getDocModel(kind: DocKind, id: string | null): Promise<Spl
       ...model,
       contentHtml: '',
       deferredRelatedHtml: undefined,
+      buildDeferredRelatedHtml: undefined,
       headHtml: head,
       restHtml: rest,
+      hasRest: Boolean(rest),
       restIsRelated: false,
       restEstFeatures: restEst.features,
       restEstExtraPx: restEst.extraPx,
@@ -368,8 +413,8 @@ export function restUrlFor(kind: DocKind, id: string | null, version: string): s
 
 export const loadDocPage = cache(async (kind: DocKind, id: string | null) => {
   const [model, docs] = await Promise.all([getDocModel(kind, id), getMetaDocs()]);
-  const version = String(docs.lastReload || '0').replace(/\W/g, '');
-  const restUrl = model.restHtml ? restUrlFor(kind, id, version) : null;
+  const version = metaVersionFor(docs);
+  const restUrl = model.hasRest ? restUrlFor(kind, id, version) : null;
   return { model, restUrl };
 });
 
@@ -490,7 +535,9 @@ export async function buildDocPageMetadata(
     if (ot) {
       const otAsync = getObjectTypeAsyncStatus(ot.typeName || ot.cleanName, ot.sourceFile);
       const asyncLabel = otAsync.isFullSafe
-        ? 'Fully Async-Safe'
+        ? otAsync.mainThreadExceptions?.length
+          ? `Async-Safe, ${otAsync.mainThreadExceptions.length} main-thread ${otAsync.mainThreadExceptions.length === 1 ? 'tag' : 'tags'}`
+          : 'Fully Async-Safe'
         : otAsync.isPartial
         ? `Partial Async-Safe`
         : otAsync.isUnverified

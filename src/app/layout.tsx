@@ -75,8 +75,10 @@ export default async function RootLayout({
     initialTheme === 'graphite' ? 'dark theme-graphite' :
     initialTheme === 'dark' ? 'dark' : '';
 
+  const colorScheme = initialTheme === 'light' ? 'light' : 'dark';
+
   return (
-    <html lang="en" className={htmlClass} data-theme={initialTheme} suppressHydrationWarning>
+    <html lang="en" className={htmlClass} data-theme={initialTheme} style={{ colorScheme }} suppressHydrationWarning>
       <head>
         <meta name="color-scheme" content="dark light" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />

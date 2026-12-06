@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, BookOpen, Code, Tag, Zap, Cpu, Terminal, FileCode } from 'lucide-react';
 import { SearchSuggestion, filterSuggestions, parseSuggestionsPayload } from '@/lib/suggestions';
+import { encodePathSegment } from '@/lib/util';
 
 interface SearchAutocompleteProps {
   query: string;
@@ -28,7 +29,7 @@ export function setSuggestionsVersion(version?: string | null): void {
   const clean = version ? String(version).replace(/\W/g, '') : '';
   if (clean && clean !== suggestionsVersion) {
     suggestionsVersion = clean;
-    if (loadedVersion && loadedVersion !== clean) {
+    if (loadedVersion !== clean) {
       memorySuggestions = null;
       fetchPromise = null;
     }
@@ -43,24 +44,27 @@ async function getSuggestionsData(): Promise<SearchSuggestion[]> {
   const url = ver ? `/data/search-suggestions.json?v=${encodeURIComponent(ver)}` : '/data/search-suggestions.json';
   const cacheMode: RequestCache = ver ? 'force-cache' : 'no-cache';
 
-  fetchPromise = (async () => {
+  const currentFetch = (async () => {
     try {
       const res = await fetch(url, { cache: cacheMode });
       if (res.ok) {
         const raw = await res.json();
         const data = parseSuggestionsPayload(raw);
-        memorySuggestions = data;
-        loadedVersion = ver;
+        if (!suggestionsVersion || suggestionsVersion === ver) {
+          memorySuggestions = data;
+          loadedVersion = ver;
+        }
         return data;
       }
     } catch (e) {
       console.warn('Failed to load search suggestions json:', e);
     }
-    fetchPromise = null;
+    if (fetchPromise === currentFetch) fetchPromise = null;
     return [];
   })();
 
-  return fetchPromise;
+  fetchPromise = currentFetch;
+  return currentFetch;
 }
 
 export function preloadSuggestions(): void {
@@ -320,6 +324,14 @@ export function SearchAutocomplete({
               </div>
             );
           })
+        ) : loadFailed ? (
+          <div className="px-4 py-5 text-xs text-center text-[var(--text-muted)]">
+            Could not load suggestions. Press{' '}
+            <kbd className="px-1.5 py-0.5 rounded bg-[var(--code-bg)] font-mono text-[10px] border border-[var(--code-border)]">
+              Enter
+            </kbd>{' '}
+            to search full documentation.
+          </div>
         ) : (
           <div className="px-4 py-5 text-xs text-center text-[var(--text-muted)]">
             No direct matches for &ldquo;<strong>{query}</strong>&rdquo;. Press{' '}
@@ -336,8 +348,8 @@ export function SearchAutocomplete({
         <Link
           href={
             categoryFilter && basePath
-              ? `${basePath}/${encodeURIComponent(query.trim())}`
-              : `/Docs/Search/${encodeURIComponent(query.trim())}`
+              ? `${basePath}/${encodePathSegment(query.trim())}`
+              : `/Docs/Search/${encodePathSegment(query.trim())}`
           }
           onClick={() => {
             onClose();

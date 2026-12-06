@@ -15,8 +15,13 @@ declare global {
 const NAVBAR_OFFSET = 72;
 let scrollToken = 0;
 let pendingFlashId: string | null = null;
-let lastFlashedId: string | null = null;
+let pendingFlashPath: string | null = null;
+let lastFlashedKey: string | null = null;
 let autoflashTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flashKey(id: string): string {
+  return (typeof window !== 'undefined' ? window.location.pathname : '') + '#' + id;
+}
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -211,11 +216,86 @@ function scrollToTarget(target: HTMLElement): void {
   requestAnimationFrame(step);
 }
 
+const relatedLoadPromises = new WeakMap<HTMLElement, Promise<boolean>>();
+
+/** Keeps `.related-matches-toggle` button label, `aria-expanded`, and `.is-open` synced with `.related-matches-body`. */
+export function syncRelatedToggleState(wrapper: Element | null, isOpen: boolean): void {
+  if (!wrapper) return;
+  const btn = wrapper.querySelector('button[data-related-toggle]') as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.classList.toggle('is-open', isOpen);
+  const labelSpan = btn.querySelector('span');
+  if (!labelSpan) return;
+  if (!btn.dataset.closedLabelHtml) {
+    btn.dataset.closedLabelHtml = labelSpan.innerHTML;
+  }
+  if (isOpen) {
+    const count = Number(btn.dataset.relatedCount || 0);
+    const noun = count === 1 ? 'entry' : 'entries';
+    labelSpan.textContent = count > 0 ? `Hide ${count} other matching ${noun}` : 'Hide other matching entries';
+  } else if (btn.dataset.closedLabelHtml) {
+    labelSpan.innerHTML = btn.dataset.closedLabelHtml;
+  }
+}
+
+/**
+ * Fetches deferred `.related-matches-body` HTML once and injects it into `body` (leaving `body.hidden` untouched
+ * so callers decide whether to expand it — e.g. user click always expands, deep `#hash` only expands on hit).
+ */
+export async function ensureDeferredRelatedLoaded(wrapper: Element): Promise<boolean> {
+  const body = wrapper.querySelector('.related-matches-body') as HTMLElement | null;
+  if (!body || body.dataset.relatedDeferred !== '1') return true;
+
+  const existing = relatedLoadPromises.get(body);
+  if (existing) return existing;
+
+  const root = wrapper.closest('[data-related-rest-url]') as HTMLElement | null;
+  const restUrl = root?.dataset.relatedRestUrl;
+  if (!restUrl) return false;
+
+  const btn = wrapper.querySelector('button[data-related-toggle]') as HTMLButtonElement | null;
+  const labelSpan = btn?.querySelector('span') || null;
+  if (btn && labelSpan && !btn.dataset.closedLabelHtml) {
+    btn.dataset.closedLabelHtml = labelSpan.innerHTML;
+  }
+  body.dataset.relatedLoading = '1';
+  if (labelSpan) labelSpan.textContent = 'Loading other matching entries…';
+
+  const task = (async () => {
+    try {
+      const res = await fetch(restUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const html = await res.text();
+      if (!body.isConnected) return false;
+      body.innerHTML = html;
+      delete body.dataset.relatedDeferred;
+      delete body.dataset.relatedLoading;
+      if (btn && labelSpan && btn.dataset.closedLabelHtml && body.hidden) {
+        labelSpan.innerHTML = btn.dataset.closedLabelHtml;
+      }
+      return true;
+    } catch {
+      delete body.dataset.relatedLoading;
+      if (btn && labelSpan && btn.dataset.closedLabelHtml) {
+        labelSpan.innerHTML = btn.dataset.closedLabelHtml;
+      }
+      return false;
+    } finally {
+      relatedLoadPromises.delete(body);
+    }
+  })();
+
+  relatedLoadPromises.set(body, task);
+  return task;
+}
+
 function flashAndScrollElement(flashable: HTMLElement, allowReset = true): void {
   // Unhide if target happens to be inside a collapsed related-matches section
   const hiddenParent = flashable.closest('.related-matches-body[hidden]') as HTMLElement | null;
   if (hiddenParent) {
     hiddenParent.hidden = false;
+    syncRelatedToggleState(hiddenParent.closest('.related-matches-wrapper'), true);
   }
 
   // If an active DocFilterBar filter currently hides this card/category (or its .doc-rest-chunk), auto-reset before scrolling.
@@ -274,42 +354,79 @@ export function doFlashFor(
 
   const flashable = resolveAnchorElement(decoded);
   if (!flashable) {
-    // Target may still be streaming in via DocRestLoader; queue it for immediate resolution.
+    // Target may still be streaming in via DocRestLoader or inside a deferred related-matches section.
     pendingFlashId = decoded;
+    pendingFlashPath = window.location.pathname;
+    const deferredBody = document.querySelector('.related-matches-body[data-related-deferred="1"]');
+    const deferredWrapper = deferredBody?.closest('.related-matches-wrapper');
+    if (deferredWrapper) {
+      void ensureDeferredRelatedLoaded(deferredWrapper).then((ok) => {
+        if (ok && pendingFlashId === decoded) {
+          tryFlushPendingFlash();
+        }
+      });
+    }
     return;
   }
 
   pendingFlashId = null;
-  lastFlashedId = decoded;
+  pendingFlashPath = null;
+  lastFlashedKey = flashKey(decoded);
   flashAndScrollElement(flashable);
 }
 
 /**
- * Called by DocRestLoader as chunks arrive so clicking a category chip or opening a deep `#hash`
- * jumps as soon as that card/category enters the DOM instead of failing silently.
+ * Called by DocRestLoader as chunks arrive and by DocFilterBar when a streamed DocPageLayout mounts,
+ * so clicking a category chip or opening a deep `#hash` jumps as soon as that card/category enters
+ * the DOM (even if RootLayout/FlasherInit hydrated before the page streamed in).
  */
 export function tryFlushPendingFlash(): boolean {
   if (typeof window === 'undefined') return false;
+  if (pendingFlashPath && pendingFlashPath !== window.location.pathname) {
+    pendingFlashId = null;
+    pendingFlashPath = null;
+  }
   const hashCandidate = window.location.hash.length > 1 ? safeDecode(window.location.hash.slice(1)) : null;
-  const candidate = pendingFlashId || (hashCandidate && hashCandidate !== lastFlashedId ? hashCandidate : null);
+  const candidate =
+    pendingFlashId || (hashCandidate && flashKey(hashCandidate) !== lastFlashedKey ? hashCandidate : null);
   if (!candidate) return false;
 
   const el = resolveAnchorElement(candidate);
-  if (!el) return false;
+  if (!el) {
+    const deferredBody = document.querySelector('.related-matches-body[data-related-deferred="1"]');
+    const deferredWrapper = deferredBody?.closest('.related-matches-wrapper');
+    if (deferredWrapper) {
+      pendingFlashId = candidate;
+      pendingFlashPath = window.location.pathname;
+      void ensureDeferredRelatedLoaded(deferredWrapper).then((ok) => {
+        if (ok && pendingFlashId === candidate) {
+          tryFlushPendingFlash();
+        }
+      });
+    }
+    return false;
+  }
 
   if (autoflashTimer) {
     clearTimeout(autoflashTimer);
     autoflashTimer = null;
   }
   pendingFlashId = null;
-  lastFlashedId = candidate;
+  pendingFlashPath = null;
+  lastFlashedKey = flashKey(candidate);
   flashAndScrollElement(el);
   return true;
 }
 
 export function clearPendingFlash(): void {
-  pendingFlashId = null;
-  lastFlashedId = null;
+  const curPath = typeof window !== 'undefined' ? window.location.pathname : null;
+  if (!pendingFlashPath || pendingFlashPath !== curPath) {
+    pendingFlashId = null;
+    pendingFlashPath = null;
+  }
+  if (lastFlashedKey && curPath && !lastFlashedKey.startsWith(curPath + '#')) {
+    lastFlashedKey = null;
+  }
   if (autoflashTimer) {
     clearTimeout(autoflashTimer);
     autoflashTimer = null;
@@ -324,7 +441,7 @@ export function autoflash(): void {
   if (autoflashTimer) clearTimeout(autoflashTimer);
   autoflashTimer = setTimeout(() => {
     autoflashTimer = null;
-    if (lastFlashedId === targetId && !pendingFlashId) return;
+    if (lastFlashedKey === flashKey(targetId) && !pendingFlashId) return;
     doFlashFor(targetId, undefined, false);
   }, 60);
 }
@@ -336,7 +453,7 @@ export function initFlasher(): () => void {
   window.autoflash = autoflash;
 
   const onHashChange = () => {
-    lastFlashedId = null;
+    lastFlashedKey = null;
     autoflash();
   };
 

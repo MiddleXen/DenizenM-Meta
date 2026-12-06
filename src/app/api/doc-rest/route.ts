@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { getDocModel, isDocKind, SplitDocModel } from '@/lib/doc-pages';
+import { getDocModel, getRestHtml, isDocKind, metaVersionFor, REST_FORMAT, SplitDocModel } from '@/lib/doc-pages';
+import { getMetaDocs } from '@/lib/meta-store';
 import { normalizeID } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -19,12 +20,12 @@ type Encoding = 'br' | 'gzip';
  */
 const compressedCache = new WeakMap<SplitDocModel, Partial<Record<Encoding, Promise<Buffer>>>>();
 
-function compress(model: SplitDocModel, encoding: Encoding): Promise<Buffer> {
+function compress(model: SplitDocModel, encoding: Encoding, restHtml: string): Promise<Buffer> {
   let entry = compressedCache.get(model);
   if (!entry) compressedCache.set(model, (entry = {}));
   let result = entry[encoding];
   if (!result) {
-    const input = Buffer.from(model.restHtml, 'utf8');
+    const input = Buffer.from(restHtml, 'utf8');
     result =
       encoding === 'br'
         ? brotli(input, {
@@ -62,21 +63,24 @@ export async function GET(req: NextRequest) {
   if (!isDocKind(kind)) {
     return new Response('Unknown kind', { status: 400 });
   }
-  const hasVersion = Boolean(req.nextUrl.searchParams.get('v'));
-  const model = await getDocModel(kind, id);
+  const reqVersion = req.nextUrl.searchParams.get('v');
+  const reqFormat = req.nextUrl.searchParams.get('f');
+  const [docs, model] = await Promise.all([getMetaDocs(), getDocModel(kind, id)]);
+  const isCurrentVersion = reqVersion === metaVersionFor(docs) && reqFormat === REST_FORMAT;
   const headers: Record<string, string> = {
     'Content-Type': 'text/html; charset=utf-8',
-    // When versioned (`v` + `f`), the response is immutable for that build, so CDN & browsers can cache it aggressively.
-    'Cache-Control': hasVersion
+    // Only mark immutable when `v` and `f` match the active build so stale/arbitrary query strings aren't pinned at the CDN for a year.
+    'Cache-Control': isCurrentVersion
       ? 'public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400, immutable'
-      : 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400',
+      : 'public, max-age=300, s-maxage=300, stale-while-revalidate=3600',
     Vary: 'Accept-Encoding',
   };
 
-  const encoding = model.restHtml.length > 1024 ? pickEncoding(req.headers.get('accept-encoding')) : null;
+  const restHtml = getRestHtml(model);
+  const encoding = restHtml.length > 1024 ? pickEncoding(req.headers.get('accept-encoding')) : null;
   if (encoding) {
     try {
-      const body = await compress(model, encoding);
+      const body = await compress(model, encoding, restHtml);
       headers['Content-Encoding'] = encoding;
       headers['Content-Length'] = String(body.length);
       return new Response(new Uint8Array(body), { headers });
@@ -85,5 +89,5 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return new Response(model.restHtml, { headers });
+  return new Response(restHtml, { headers });
 }

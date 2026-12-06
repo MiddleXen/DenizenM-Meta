@@ -335,6 +335,7 @@ export function getObjectTypeAsyncStatus(cleanTypeName: string, sourceFile?: str
   isPartial: boolean;
   isUnverified: boolean;
   safeCount: number;
+  mainThreadExceptions?: string[];
   badgeHtml: string;
   descriptionText: string;
 } {
@@ -343,6 +344,20 @@ export function getObjectTypeAsyncStatus(cleanTypeName: string, sourceFile?: str
   const clean = low.endsWith('tag') ? low : low + 'tag';
 
   if (st.safeAll.has(clean)) {
+    const mainOnly = st.typeTags.get(clean);
+    if (mainOnly && mainOnly.size > 0) {
+      const list = [...mainOnly].sort();
+      const countLabel = list.length === 1 ? '1 main-thread tag' : `${list.length} main-thread tags`;
+      return {
+        isFullSafe: true,
+        isPartial: false,
+        isUnverified: false,
+        safeCount: 999,
+        mainThreadExceptions: list,
+        badgeHtml: makeSafeBadge(`Async-Safe (except ${list.length})`),
+        descriptionText: `Pure data type: all tags are safe off the main thread except ${list.join(', ')} (${countLabel}, handed to the main thread).`,
+      };
+    }
     return {
       isFullSafe: true,
       isPartial: false,

@@ -103,7 +103,7 @@ export function predictHeight(f: HeightFeatures | number[], k: HeightCoeffs | nu
 
 /** `style` attribute value carrying a card's features for the CSS `contain-intrinsic-size` formula. */
 export function featuresStyle(f: HeightFeatures): string {
-  return FEATURE_CSS_VARS.map((v, i) => `${v}:${f[i]}`).join(';');
+  return `--r:${f[0]};--c:${f[1]};--p:${f[2]};--x:${f[3]}`;
 }
 
 /** Matches the style written by `featuresStyle`, capturing r, c, p, x. */
