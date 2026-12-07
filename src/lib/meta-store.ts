@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -77,10 +78,11 @@ async function statMtime(filePath: string): Promise<number> {
   }
 }
 
-async function writeAtomic(filePath: string, data: string): Promise<void> {
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+async function writeAtomic(filePath: string, data: string, mode = 0o644): Promise<void> {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   try {
-    await fsp.writeFile(tmpPath, data);
+    await fsp.writeFile(tmpPath, data, { mode });
+    await fsp.chmod(tmpPath, mode);
     await fsp.rename(tmpPath, filePath);
   } catch (err) {
     await fsp.unlink(tmpPath).catch(() => {});
@@ -90,88 +92,110 @@ async function writeAtomic(filePath: string, data: string): Promise<void> {
 
 async function fetchParseAndPersist(forceReload: boolean): Promise<MetaDocsData> {
   const prevDocs = globalMetaDocs;
+  const isVercel = Boolean(process.env.VERCEL);
   let rawDocs: MetaDocsData;
+  let suggestionsStr: string;
+  let jsonStr: string;
+  let metaIndex: ReturnType<typeof buildMetaIndex> | null = null;
+
   try {
-    rawDocs = await loadAllMetaDocs(DEFAULT_SOURCES, forceReload);
-  } catch (err) {
+    rawDocs = await loadAllMetaDocs(DEFAULT_SOURCES, forceReload, { failOnPartialError: forceReload });
+
+    const partialFailureOnReload = forceReload && DEFAULT_SOURCES.length > 0 && rawDocs.loadErrors.length > 0;
+    const totalFailure =
+      rawDocs.allObjects.length === 0 || (DEFAULT_SOURCES.length > 0 && rawDocs.loadErrors.length >= DEFAULT_SOURCES.length);
+    if (totalFailure || partialFailureOnReload) {
+      throw new Error(
+        partialFailureOnReload
+          ? `Partial upstream load failure (${rawDocs.loadErrors.join('; ')}); keeping existing dataset.`
+          : 'Failed to load meta documentation from upstream sources; keeping existing dataset.'
+      );
+    }
+
+    // Build all artifacts that need build-only fields (rawValues) and the new asyncSafety/objectInheritance
+    // globals synchronously before restoring prevDocs globals for the async I/O phase below.
+    suggestionsStr = serializeSuggestions(buildSuggestionsFromDocs(rawDocs));
+    jsonStr = serializeMetaDocs(rawDocs);
+    if (fs.existsSync(DATA_DIR)) {
+      metaIndex = buildMetaIndex(rawDocs);
+    }
+  } finally {
+    // Restore live globals while prevDocs is still active so concurrent visitors never see half-swapped
+    // asyncSafety / objectInheritance during buildChangelog() network I/O or on any error path.
     if (prevDocs) {
       setAsyncSafetyData(prevDocs.asyncSafety);
       setObjectInheritance(prevDocs.objectTypes);
     }
-    throw err;
   }
-
-  const partialFailureOnReload = forceReload && DEFAULT_SOURCES.length > 0 && rawDocs.loadErrors.length > 0;
-  const totalFailure =
-    rawDocs.allObjects.length === 0 || (DEFAULT_SOURCES.length > 0 && rawDocs.loadErrors.length >= DEFAULT_SOURCES.length);
-  if (totalFailure || partialFailureOnReload) {
-    if (prevDocs) {
-      setAsyncSafetyData(prevDocs.asyncSafety);
-      setObjectInheritance(prevDocs.objectTypes);
-    }
-    throw new Error(
-      partialFailureOnReload
-        ? `Partial upstream load failure (${rawDocs.loadErrors.join('; ')}); keeping existing dataset.`
-        : 'Failed to load meta documentation from upstream sources; keeping existing dataset.'
-    );
-  }
-
-  // Build derived artifacts before stripping build-only fields (changelog diff uses rawValues).
-  const suggestionsStr = serializeSuggestions(buildSuggestionsFromDocs(rawDocs));
-  const jsonStr = serializeMetaDocs(rawDocs);
 
   let metaIndexStr: string | null = null;
   let changelogStr: string | null = null;
-  if (fs.existsSync(DATA_DIR)) {
+  if (metaIndex) {
     try {
-      const prev = await loadPreviousState(DATA_DIR, { localOnly: !process.env.VERCEL });
-      const index = buildMetaIndex(rawDocs);
-      const { changelog } = await buildChangelog(rawDocs, index, prev);
-      metaIndexStr = JSON.stringify(index);
+      const prev = await loadPreviousState(DATA_DIR, { localOnly: !isVercel });
+      const { changelog } = await buildChangelog(rawDocs, metaIndex, prev);
+      metaIndexStr = JSON.stringify(metaIndex);
       changelogStr = JSON.stringify(changelog);
     } catch (err) {
       console.warn('Could not rebuild meta-index/changelog during reload:', err);
+      if (forceReload && !isVercel) {
+        throw new Error(`Failed to rebuild meta-index/changelog during reload: ${(err as Error)?.message || err}`);
+      }
     }
   }
 
-  // Rehydrate from slim serialized JSON so runtime heap drops build-only fields (rawValues, etc.)
-  // and matches cold-start hydration identically.
-  const slimDocs = hydrateMetaDocs(JSON.parse(jsonStr));
+  // Persist atomically without blocking the event loop; write changelog.json + cache/meta-docs.json LAST
+  // as the commit point and ONLY if all sibling public/data artifacts persisted cleanly.
+  const persistErrors: string[] = [];
 
-  // Persist atomically without blocking the event loop; write changelog.json last as commit point.
-  try {
+  if (fs.existsSync(DATA_DIR)) {
+    const dataWrites: Array<Promise<void>> = [
+      writeAtomic(PRESET_FILE, jsonStr, 0o644).catch((err) => {
+        const msg = `denizen-meta.json: ${err?.message || err}`;
+        console.warn('Could not write', msg);
+        persistErrors.push(msg);
+      }),
+      writeAtomic(SUGGESTIONS_FILE, suggestionsStr, 0o644).catch((err) => {
+        const msg = `search-suggestions.json: ${err?.message || err}`;
+        console.warn('Could not write', msg);
+        persistErrors.push(msg);
+      }),
+    ];
+    if (metaIndexStr) {
+      dataWrites.push(
+        writeAtomic(META_INDEX_FILE, metaIndexStr, 0o644).catch((err) => {
+          const msg = `meta-index.json: ${err?.message || err}`;
+          console.warn('Could not write', msg);
+          persistErrors.push(msg);
+        })
+      );
+    }
+    await Promise.all(dataWrites);
+
+    if (persistErrors.length === 0 && changelogStr) {
+      await writeAtomic(CHANGELOG_FILE, changelogStr, 0o644).catch((err) => {
+        const msg = `changelog.json: ${err?.message || err}`;
+        console.warn('Could not write', msg);
+        persistErrors.push(msg);
+      });
+    }
+
+    if (persistErrors.length > 0 && forceReload && !isVercel) {
+      throw new Error(`Failed to persist updated meta data (${persistErrors.join('; ')}); keeping existing dataset.`);
+    }
+  }
+
+  if (persistErrors.length === 0) {
     await fsp.mkdir(path.dirname(CACHE_FILE), { recursive: true }).catch(() => {});
-    await writeAtomic(CACHE_FILE, jsonStr).catch((err) => {
+    await writeAtomic(CACHE_FILE, jsonStr, 0o600).catch((err) => {
       console.warn('Could not write CACHE_FILE (read-only fs on serverless is expected):', err?.message || err);
     });
-
-    if (fs.existsSync(DATA_DIR)) {
-      const writes: Array<Promise<void>> = [
-        writeAtomic(PRESET_FILE, jsonStr).catch((err) => {
-          console.warn('Could not write denizen-meta.json:', err?.message || err);
-        }),
-        writeAtomic(SUGGESTIONS_FILE, suggestionsStr).catch((err) => {
-          console.warn('Could not write search-suggestions.json:', err?.message || err);
-        }),
-      ];
-      if (metaIndexStr) {
-        writes.push(
-          writeAtomic(META_INDEX_FILE, metaIndexStr).catch((err) => {
-            console.warn('Could not write meta-index.json:', err?.message || err);
-          })
-        );
-      }
-      await Promise.all(writes);
-      if (changelogStr) {
-        await writeAtomic(CHANGELOG_FILE, changelogStr).catch((err) => {
-          console.warn('Could not write changelog.json:', err?.message || err);
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('Persist meta-docs warning:', err);
   }
 
+  // Atomically rehydrate slim docs (updating asyncSafety + objectInheritance globals synchronously)
+  // and swap globalMetaDocs with zero awaits in between.
+  const parsedSlim = JSON.parse(jsonStr);
+  const slimDocs = hydrateMetaDocs(parsedSlim);
   globalMetaDocs = slimDocs;
   invalidateMetaStatusCache();
   if (forceReload) {
@@ -199,21 +223,23 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
       statMtime(PRESET_FILE),
       statMtime(CACHE_FILE),
     ]);
-    const chosenFile =
-      cacheMtime > presetMtime && cacheMtime > 0
-        ? CACHE_FILE
-        : presetMtime > 0
-        ? PRESET_FILE
-        : null;
+    const candidates: string[] = [];
+    if (cacheMtime > presetMtime && cacheMtime > 0) {
+      candidates.push(CACHE_FILE);
+      if (presetMtime > 0) candidates.push(PRESET_FILE);
+    } else if (presetMtime > 0) {
+      candidates.push(PRESET_FILE);
+      if (cacheMtime > 0) candidates.push(CACHE_FILE);
+    }
 
-    if (chosenFile) {
+    for (const candidate of candidates) {
       try {
-        const rawStr = await fsp.readFile(chosenFile, 'utf8');
+        const rawStr = await fsp.readFile(candidate, 'utf8');
         const hydrated = hydrateMetaDocs(JSON.parse(rawStr));
         globalMetaDocs = hydrated;
         return hydrated;
       } catch (e) {
-        console.error('Failed to read meta docs file:', e);
+        console.error(`Failed to read meta docs file (${candidate}):`, e);
       }
     }
 

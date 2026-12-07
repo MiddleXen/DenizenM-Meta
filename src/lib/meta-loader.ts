@@ -436,22 +436,42 @@ export async function downloadFile(url: string, destPath: string, forceDownload 
     }
   }
   console.log(`Downloading fresh source from ${url}...`);
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'DenizenMetaScanner/1.0',
-      'Cache-Control': 'no-cache',
-    },
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    if (fs.existsSync(destPath)) {
-      console.warn(`Download failed for ${url} (${res.status}), using fallback cached zip.`);
+  let res: Response | null = null;
+  let lastFetchErr: unknown = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      res = await fetch(url, {
+        headers: {
+          'User-Agent': 'DenizenMetaScanner/1.0',
+          'Cache-Control': 'no-cache',
+        },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+      if (res.ok || attempt === 2 || (res.status < 500 && res.status !== 429)) {
+        break;
+      }
+      lastFetchErr = new Error(`Failed to download ${url}: ${res.status} ${res.statusText}`);
+    } catch (err) {
+      lastFetchErr = err;
+      if (attempt === 2) {
+        if (!forceDownload && fs.existsSync(destPath)) {
+          console.warn(`Download failed for ${url}, using fallback cached zip.`);
+          return fs.readFileSync(destPath);
+        }
+        throw err;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  if (!res || !res.ok) {
+    if (!forceDownload && fs.existsSync(destPath)) {
+      console.warn(`Download failed for ${url} (${res?.status ?? 'network error'}), using fallback cached zip.`);
       return fs.readFileSync(destPath);
     }
-    throw new Error(`Failed to download ${url}: ${res.status} ${res.statusText}`);
+    throw lastFetchErr instanceof Error ? lastFetchErr : new Error(`Failed to download ${url}: ${res?.status} ${res?.statusText}`);
   }
   const buf = await readBoundedResponseBuffer(res, MAX_ARCHIVE_BYTES);
-  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   try {
     fs.writeFileSync(tmpPath, buf);
     fs.renameSync(tmpPath, destPath);
@@ -784,7 +804,11 @@ export function getMatchQuality(helpers: SearchableHelpers, query: string, preco
   return 0;
 }
 
-export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, forceDownload = false): Promise<MetaDocsData> {
+export async function loadAllMetaDocs(
+  sources: string[] = DEFAULT_SOURCES,
+  forceDownload = false,
+  options?: { failOnPartialError?: boolean }
+): Promise<MetaDocsData> {
   const extraData = loadExtraData();
   const cacheDir = path.join(process.cwd(), 'cache');
 
@@ -808,7 +832,14 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     } catch (err: any) {
       console.error(`Error loading source ${src}:`, err);
       loadErrors.push(`Source download error ${src}: ${err.message}`);
+      if (options?.failOnPartialError) {
+        throw new Error(`Partial upstream load failure (${loadErrors.join('; ')}); keeping existing dataset.`);
+      }
     }
+  }
+
+  if (rawBlocks.length === 0 && loadErrors.length > 0) {
+    throw new Error(`Failed to load meta documentation from upstream sources (${loadErrors.join('; ')}); keeping existing dataset.`);
   }
 
   // Async-safety badges, filters and search keywords below all read this, so it must be applied first.

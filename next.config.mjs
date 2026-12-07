@@ -49,7 +49,7 @@ const nextConfig = {
     '/**': ['./public/data/**'],
   },
   compiler: {
-    removeConsole: process.env.NODE_ENV === 'production',
+    removeConsole: isProd ? { exclude: ['error', 'warn'] } : false,
   },
   experimental: {
     optimizeCss: true,

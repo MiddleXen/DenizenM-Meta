@@ -44,6 +44,7 @@ const ANY_DEPLOY_COOLDOWN_MS = 10 * 60 * 1000;
 /** Minimum gap between self-hosted in-place reloads triggered via /api/check-update. */
 const SELF_HOSTED_RELOAD_COOLDOWN_MS = 60 * 1000;
 const MAX_DEPLOYED_STATES = 64;
+const MAX_REFS_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB cap for git smart-HTTP info/refs
 const VALID_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VALID_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
@@ -64,24 +65,87 @@ function isValidHttpsUrl(raw: string): boolean {
 let lastDeployAt = 0;
 const deployedStates = new Map<string, number>();
 
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const contentLength = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Response exceeds maximum allowed size (${maxBytes} bytes)`);
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response stream exceeded maximum allowed size (${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+const BRANCH_HEAD_TIMEOUT_MS = 10_000;
+const BRANCH_HEAD_MAX_ATTEMPTS = 2;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Head commit of a branch via git's smart-HTTP ref listing: no token and no REST API rate limit. */
-async function branchHead(repo: string, branch: string): Promise<string | null> {
+async function branchHead(repo: string, branch: string): Promise<string> {
   if (!isValidRepo(repo) || !VALID_BRANCH_RE.test(branch) || branch.includes('..')) {
     throw new Error('Invalid repository or branch identifier');
   }
-  const res = await fetch(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, {
-    headers: { 'User-Agent': 'git/2.45 denizenm-meta-update-check' },
-    cache: 'no-store',
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`${repo}: HTTP ${res.status}`);
-  const text = await res.text();
+  const url = `https://github.com/${repo}.git/info/refs?service=git-upload-pack`;
   const ref = `refs/heads/${branch}`;
-  for (const line of text.split('\n')) {
-    const m = /([0-9a-f]{40}) (\S+)/.exec(line);
-    if (m && m[2].replace(/\0.*$/, '') === ref) return m[1];
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= BRANCH_HEAD_MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'git/2.45 denizenm-meta-update-check' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(BRANCH_HEAD_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        const err = new Error(`${repo}: HTTP ${res.status}`);
+        // Retry only transient 5xx / 429 responses; fail immediately on 4xx client errors.
+        if (attempt < BRANCH_HEAD_MAX_ATTEMPTS && (res.status >= 500 || res.status === 429)) {
+          lastErr = err;
+          await sleep(500);
+          continue;
+        }
+        throw err;
+      }
+      const text = await readBoundedText(res, MAX_REFS_RESPONSE_BYTES);
+      for (const line of text.split('\n')) {
+        const m = /([0-9a-f]{40}) (\S+)/.exec(line);
+        if (m && m[2].replace(/\0.*$/, '') === ref) return m[1];
+      }
+      throw new Error(`${repo}: branch ref '${ref}' not found`);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      const nonRetryable =
+        msg.includes('branch ref ') ||
+        msg.includes('exceeded maximum allowed size') ||
+        msg.includes('exceeds maximum allowed size') ||
+        /HTTP 4\d\d$/.test(msg);
+      if (nonRetryable || attempt >= BRANCH_HEAD_MAX_ATTEMPTS) {
+        throw err;
+      }
+      await sleep(500);
+    }
   }
-  return null;
+  throw lastErr;
 }
 
 async function readLocalOrVercelChangelog(isVercel: boolean): Promise<Changelog | null> {
@@ -158,14 +222,30 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  if (tracked.length === 0) {
+    return NextResponse.json(
+      {
+        ok: false,
+        mode: isVercel ? 'redeploy' : 'reload',
+        builtAt: changelog?.generatedAt ?? currentDocs?.lastReload ?? null,
+        sources: [],
+        upToDate: false,
+        deployTriggered: false,
+        reloaded: false,
+        error: 'No trackable GitHub sources configured.',
+      },
+      { status: 500, headers: noStore }
+    );
+  }
+
   const checked = await Promise.all(
     tracked.map(async (s) => {
       const deployed = s.changelogSha ?? s.metaSha;
       try {
         const latest = await branchHead(s.repo, s.branch);
-        const differsFromDeployed = Boolean(latest && latest !== deployed);
-        const differsFromMeta = Boolean(!isVercel && latest && s.metaSha && latest !== s.metaSha);
-        const differsFromChangelog = Boolean(!isVercel && latest && s.changelogSha && latest !== s.changelogSha);
+        const differsFromDeployed = latest !== deployed;
+        const differsFromMeta = !isVercel && s.metaSha !== latest;
+        const differsFromChangelog = !isVercel && s.changelogSha !== latest;
         const changed = differsFromDeployed || differsFromMeta || differsFromChangelog;
         return {
           url: s.url,
@@ -192,11 +272,25 @@ export async function GET(req: NextRequest) {
 
   const publicSources = checked.map(({ url: _url, ...rest }) => rest);
   const changed = checked.filter((s) => s.changed);
+  const failed = checked.filter((s) => Boolean(s.error) || !s.latest);
   const builtAt = changelog?.generatedAt ?? currentDocs?.lastReload ?? null;
   const mode = isVercel ? 'redeploy' : 'reload';
   const base = { ok: true, mode, builtAt, sources: publicSources };
 
   if (changed.length === 0) {
+    if (failed.length > 0) {
+      return NextResponse.json(
+        {
+          ...base,
+          ok: false,
+          upToDate: false,
+          deployTriggered: false,
+          reloaded: false,
+          error: `Failed to check ${failed.length} of ${checked.length} upstream source(s): ${failed.map((s) => s.repo).join(', ')}.`,
+        },
+        { status: 502, headers: noStore }
+      );
+    }
     return NextResponse.json({ ...base, upToDate: true, deployTriggered: false, reloaded: false }, { headers: noStore });
   }
 
