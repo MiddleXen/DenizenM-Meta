@@ -5,6 +5,7 @@ import {
   isDocKind,
   MAX_DOC_QUERY_LENGTH,
   metaVersionFor,
+  normalizeDocId,
   REST_FORMAT,
 } from '@/lib/doc-pages';
 import { getMetaDocs } from '@/lib/meta-store';
@@ -20,13 +21,19 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   const kind = req.nextUrl.searchParams.get('kind');
   if (!isDocKind(kind)) {
-    return new Response('Unknown kind', { status: 400 });
+    return new Response('Unknown kind', { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
   const rawId = req.nextUrl.searchParams.get('id');
   if (rawId && rawId.length > MAX_DOC_QUERY_LENGTH) {
-    return new Response(`Query too long (max ${MAX_DOC_QUERY_LENGTH} characters)`, { status: 400 });
+    return new Response(`Query too long (max ${MAX_DOC_QUERY_LENGTH} characters)`, {
+      status: 400,
+      headers: { 'Cache-Control': 'no-store' },
+    });
   }
-  const id = normalizeID(rawId);
+  const id = normalizeDocId(normalizeID(rawId));
+  if (rawId && !id) {
+    return new Response('Invalid id', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
   const reqVersion = req.nextUrl.searchParams.get('v');
   const reqFormat = req.nextUrl.searchParams.get('f');
   const [docs, model] = await Promise.all([getMetaDocs(), getDocModel(kind, id)]);

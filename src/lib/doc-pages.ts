@@ -260,15 +260,33 @@ function matchInheritedOrFallbackMechanisms(
   return out.length > 0 ? out : null;
 }
 
+function emptyDocViewModel(max: number, search: string): DocViewModel {
+  const emptyHtml = '<div class="doc-list"></div>';
+  return {
+    isAll: false,
+    currentlyShown: 0,
+    max,
+    contentHtml: '',
+    preSplitHeadHtml: emptyHtml,
+    preSplitHasRest: false,
+    preSplitRestFeatures: '0,0,0,0',
+    preSplitRestExtraPx: 0,
+    searchText: search,
+    categories: [],
+  };
+}
+
 function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocViewModel {
   switch (kind) {
     case 'Commands': {
       const cmdId = id ? normalizeScriptQuery(id).strippedCmd : null;
+      if (id && !cmdId) return emptyDocViewModel(Object.keys(docs.commands).length, id);
       return handleMetaPage(Object.values(docs.commands), cmdId);
     }
     case 'Tags': {
       const tagId = id ? cleanTag(id).trim().toLowerCase() : null;
       const tagList = Object.values(docs.tags);
+      if (id && !tagId) return emptyDocViewModel(tagList.length, id);
       const extra = (current: MetaTagObject[]): MetaTagObject[] | null => {
         if (!tagId || current.some((t) => t.cleanName === tagId || t.cleanName.replace(/tag\./g, '.') === tagId)) {
           return null;
@@ -298,6 +316,7 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
       const clean = id ? id.trim().toLowerCase() : null;
       const exactAct = clean ? findExactAction(docs, clean) : undefined;
       const actId = exactAct ? exactAct.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
+      if (id && !actId) return emptyDocViewModel(Object.keys(docs.actions).length, id);
       return handleMetaPage(Object.values(docs.actions), actId);
     }
     case 'Languages':
@@ -317,6 +336,7 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
       const exactEvt = clean ? findExactEvent(docs, clean) : undefined;
       const evtId = exactEvt ? exactEvt.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
       const eventList = Object.values(docs.events);
+      if (id && !evtId) return emptyDocViewModel(eventList.length, id);
       const extra = (current: MetaEventObject[]): MetaEventObject[] | null => {
         if (!evtId || current.some((e) => e.cleanName === evtId)) return null;
 
@@ -562,9 +582,10 @@ export async function buildDocPageMetadata(
     }
   } else if (kind === 'Tags') {
     const tagKey = cleanTag(clean).trim();
-    let tag =
-      ownGet(docs.tags, tagKey) ||
-      Object.values(docs.tags).find((t) => t.cleanName.replace(/tag\./g, '.') === tagKey);
+    let tag = tagKey
+      ? ownGet(docs.tags, tagKey) ||
+        Object.values(docs.tags).find((t) => t.cleanName.replace(/tag\./g, '.') === tagKey)
+      : undefined;
     if (!tag && tagKey.includes('.')) {
       const targets = expandInheritedQueries(tagKey);
       tag = targets.map((t) => ownGet(docs.tags, t)).find(Boolean);
