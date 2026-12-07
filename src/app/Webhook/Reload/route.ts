@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { reloadMetaDocs } from '@/lib/meta-store';
+import { getLastReloadAt, isReloadInFlight, reloadMetaDocs } from '@/lib/meta-store';
 import { revalidatePath } from 'next/cache';
 
 export const dynamic = 'force-dynamic';
@@ -20,9 +20,6 @@ export const dynamic = 'force-dynamic';
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024; // 1 MiB cap for GitHub webhook HMAC verification
 const RELOAD_COOLDOWN_MS = 15_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
-
-let lastReloadAt = 0;
-let reloadInFlight = false;
 
 function isValidHttpsUrl(raw: string): boolean {
   try {
@@ -155,13 +152,14 @@ export async function POST(req: NextRequest) {
   }
 
   const now = Date.now();
-  if (reloadInFlight || now - lastReloadAt < RELOAD_COOLDOWN_MS) {
+  const inFlight = isReloadInFlight();
+  if (inFlight || now - getLastReloadAt() < RELOAD_COOLDOWN_MS) {
     return NextResponse.json(
       {
         success: true,
         mode: 'reload',
         cooldown: true,
-        message: reloadInFlight
+        message: inFlight
           ? 'A meta documentation reload is already in progress.'
           : 'Meta documentation was reloaded very recently; skipping duplicate trigger.',
         timestamp: new Date().toISOString(),
@@ -170,10 +168,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  reloadInFlight = true;
   try {
     const updatedDocs = await reloadMetaDocs();
-    lastReloadAt = Date.now();
 
     try {
       revalidatePath('/', 'layout');
@@ -206,8 +202,6 @@ export async function POST(req: NextRequest) {
       { success: false, error: 'Failed to reload meta documentation.' },
       { status: 500, headers: NO_STORE_HEADERS }
     );
-  } finally {
-    reloadInFlight = false;
   }
 }
 

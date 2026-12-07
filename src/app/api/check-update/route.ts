@@ -2,23 +2,26 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import type { Changelog } from '@/lib/changelog-types';
+import { parseGitHubSourceUrl } from '@/lib/changelog';
+import { DEFAULT_SOURCES } from '@/lib/meta-loader';
+import { getLastReloadAt, getMetaDocs, isReloadInFlight, reloadMetaDocs } from '@/lib/meta-store';
 import { siteUrl } from '@/lib/site-url';
+import { ownGet } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * GET /api/check-update - redeploys the site as soon as DenizenM, DenizenM-Core or an addon gets a new commit.
+ * GET /api/check-update - updates the site automatically whenever DenizenM, DenizenM-Core or an addon gets a new commit.
  *
- * Compares the source commits this deployment was built from (/data/changelog.json, written at build time) with
- * the current heads of those branches, and calls VERCEL_DEPLOY_HOOK only when they differ. Meant to be pinged by
- * a free external cron (e.g. cron-job.org, every 5 minutes): GitHub's own `schedule:` trigger runs only every few
- * hours on a quiet repository, so .github/workflows/sync.yml stays only as a fallback.
+ * Compares the deployed source commits (in-memory meta docs + /data/changelog.json) with the current GitHub branch
+ * heads via git's smart-HTTP ref listing (no GitHub token, no REST API rate limit).
+ *  - Self-hosted (`!process.env.VERCEL`): reloads meta docs, search suggestions, meta-index.json and changelog.json
+ *    in place and revalidates Next.js routes immediately (driven by a local systemd timer or cron, no GitHub webhook needed).
+ *  - On Vercel (`process.env.VERCEL`): triggers VERCEL_DEPLOY_HOOK with cooldown guards.
  *
- * Requires the RELOAD_WEBHOOK_TOKEN secret (`Authorization: Bearer <secret>` or `X-Webhook-Token: <secret>`), so
- * strangers cannot make it hit GitHub or pile up builds; without that env var the endpoint is off. Even with the
- * secret it deploys only when a source really changed, and the cool-downs below hold back repeated pings while that
- * new build is still running.
+ * Requires the RELOAD_WEBHOOK_TOKEN secret (`Authorization: Bearer <secret>` or `X-Webhook-Token: <secret>`).
  */
 
 function safeEqual(a: string, b: string): boolean {
@@ -34,10 +37,12 @@ function isAuthorized(req: NextRequest, secret: string): boolean {
   return Boolean(token && safeEqual(token.trim(), secret));
 }
 
-/** No second deploy for the same set of source heads within this time (covers the build of the first one). */
+/** No second Vercel deploy for the same set of source heads within this time (covers the build of the first one). */
 const SAME_STATE_COOLDOWN_MS = 60 * 60 * 1000;
-/** No two deploys from this instance closer together than this, whatever changed. */
+/** No two Vercel deploys from this instance closer together than this, whatever changed. */
 const ANY_DEPLOY_COOLDOWN_MS = 10 * 60 * 1000;
+/** Minimum gap between self-hosted in-place reloads triggered via /api/check-update. */
+const SELF_HOSTED_RELOAD_COOLDOWN_MS = 60 * 1000;
 const MAX_DEPLOYED_STATES = 64;
 const VALID_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VALID_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
@@ -79,6 +84,23 @@ async function branchHead(repo: string, branch: string): Promise<string | null> 
   return null;
 }
 
+async function readLocalOrVercelChangelog(isVercel: boolean): Promise<Changelog | null> {
+  const localPath = path.join(process.cwd(), 'public', 'data', 'changelog.json');
+  try {
+    return JSON.parse(await fsp.readFile(localPath, 'utf8')) as Changelog;
+  } catch (localErr) {
+    if (!isVercel) return null;
+    // Only fetch over HTTPS on Vercel serverless where static files may not be traced locally;
+    // use the trusted configured siteUrl() rather than attacker-controlled req.nextUrl.origin.
+    const res = await fetch(`${siteUrl()}/data/changelog.json`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw localErr;
+    return (await res.json()) as Changelog;
+  }
+}
+
 export async function GET(req: NextRequest) {
   const noStore = { 'Cache-Control': 'no-store' };
 
@@ -90,54 +112,174 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Invalid token.' }, { status: 401, headers: noStore });
   }
 
-  let changelog: Changelog;
+  const isVercel = Boolean(process.env.VERCEL);
+
+  let changelog: Changelog | null = null;
   try {
-    const localPath = path.join(process.cwd(), 'public', 'data', 'changelog.json');
-    try {
-      changelog = JSON.parse(await fsp.readFile(localPath, 'utf8')) as Changelog;
-    } catch (localErr) {
-      // Only fetch over HTTPS on Vercel serverless where static files may not be traced locally;
-      // use the trusted configured siteUrl() rather than attacker-controlled req.nextUrl.origin.
-      if (!process.env.VERCEL) throw localErr;
-      const res = await fetch(`${siteUrl()}/data/changelog.json`, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      changelog = (await res.json()) as Changelog;
-    }
+    changelog = await readLocalOrVercelChangelog(isVercel);
   } catch (err) {
     console.error('check-update could not read changelog.json:', err);
-    return NextResponse.json(
-      { ok: false, error: 'Could not read deployment changelog.' },
-      { status: 502, headers: noStore }
-    );
+    if (isVercel) {
+      return NextResponse.json(
+        { ok: false, error: 'Could not read deployment changelog.' },
+        { status: 502, headers: noStore }
+      );
+    }
   }
 
-  const sources = await Promise.all(
-    (changelog.sources || []).map(async (s) => {
+  const currentDocs = isVercel ? null : await getMetaDocs();
+  const changelogShaByRepoBranch = new Map<string, string>();
+  for (const s of changelog?.sources || []) {
+    if (s.repo && s.branch && s.sha) {
+      changelogShaByRepoBranch.set(`${s.repo}@${s.branch}`, s.sha);
+    }
+  }
+
+  interface TrackedSource {
+    url: string | null;
+    repo: string;
+    branch: string;
+    metaSha: string | null;
+    changelogSha: string | null;
+  }
+
+  const tracked: TrackedSource[] = [];
+  if (isVercel) {
+    for (const s of changelog?.sources || []) {
+      tracked.push({ url: null, repo: s.repo, branch: s.branch, metaSha: null, changelogSha: s.sha || null });
+    }
+  } else {
+    for (const url of DEFAULT_SOURCES) {
+      const parsed = parseGitHubSourceUrl(url);
+      if (!parsed) continue;
+      const metaSha = currentDocs?.sourceCommits ? ownGet(currentDocs.sourceCommits, url) ?? null : null;
+      const changelogSha = changelogShaByRepoBranch.get(`${parsed.repo}@${parsed.branch}`) ?? null;
+      tracked.push({ url, repo: parsed.repo, branch: parsed.branch, metaSha, changelogSha });
+    }
+  }
+
+  const checked = await Promise.all(
+    tracked.map(async (s) => {
+      const deployed = s.changelogSha ?? s.metaSha;
       try {
         const latest = await branchHead(s.repo, s.branch);
-        return { repo: s.repo, branch: s.branch, deployed: s.sha, latest, changed: Boolean(latest && latest !== s.sha) };
+        const differsFromDeployed = Boolean(latest && latest !== deployed);
+        const differsFromMeta = Boolean(!isVercel && latest && s.metaSha && latest !== s.metaSha);
+        const differsFromChangelog = Boolean(!isVercel && latest && s.changelogSha && latest !== s.changelogSha);
+        const changed = differsFromDeployed || differsFromMeta || differsFromChangelog;
+        return {
+          url: s.url,
+          repo: s.repo,
+          branch: s.branch,
+          deployed,
+          latest,
+          changed,
+        };
       } catch (err) {
         console.error(`check-update failed for ${s.repo}:`, err);
-        return { repo: s.repo, branch: s.branch, deployed: s.sha, latest: null, changed: false, error: 'Source check failed.' };
+        return {
+          url: s.url,
+          repo: s.repo,
+          branch: s.branch,
+          deployed,
+          latest: null,
+          changed: false,
+          error: 'Source check failed.',
+        };
       }
     })
   );
 
-  const changed = sources.filter((s) => s.changed);
-  const base = { ok: true, builtAt: changelog.generatedAt, sources };
+  const publicSources = checked.map(({ url: _url, ...rest }) => rest);
+  const changed = checked.filter((s) => s.changed);
+  const builtAt = changelog?.generatedAt ?? currentDocs?.lastReload ?? null;
+  const mode = isVercel ? 'redeploy' : 'reload';
+  const base = { ok: true, mode, builtAt, sources: publicSources };
+
   if (changed.length === 0) {
-    return NextResponse.json({ ...base, upToDate: true, deployTriggered: false }, { headers: noStore });
+    return NextResponse.json({ ...base, upToDate: true, deployTriggered: false, reloaded: false }, { headers: noStore });
   }
 
-  const state = sources.map((s) => `${s.repo}@${s.latest ?? s.deployed}`).join(' ');
+  if (!isVercel) {
+    const now = Date.now();
+    const inFlight = isReloadInFlight();
+    if (inFlight || now - getLastReloadAt() < SELF_HOSTED_RELOAD_COOLDOWN_MS) {
+      return NextResponse.json(
+        {
+          ...base,
+          upToDate: false,
+          deployTriggered: false,
+          reloaded: false,
+          cooldown: true,
+          message: inFlight
+            ? 'A meta documentation reload is already in progress.'
+            : 'Meta documentation was reloaded very recently; waiting for cooldown before rechecking.',
+        },
+        { status: 202, headers: noStore }
+      );
+    }
+
+    try {
+      const updatedDocs = await reloadMetaDocs();
+      try {
+        revalidatePath('/', 'layout');
+      } catch {
+        // Normal in standalone / dev contexts
+      }
+
+      const updatedSources = checked.map((s) => {
+        const afterSha = s.url && updatedDocs.sourceCommits ? ownGet(updatedDocs.sourceCommits, s.url) ?? null : null;
+        return {
+          repo: s.repo,
+          branch: s.branch,
+          deployed: afterSha ?? s.deployed,
+          previous: s.deployed,
+          latest: s.latest,
+          changed: s.changed,
+          synced: Boolean(!s.changed || (s.latest && afterSha === s.latest)),
+          ...(s.error ? { error: s.error } : {}),
+        };
+      });
+      const allSynced = updatedSources.every((s) => s.synced);
+
+      return NextResponse.json(
+        {
+          ok: true,
+          mode: 'reload',
+          builtAt: updatedDocs.lastReload,
+          upToDate: allSynced,
+          deployTriggered: false,
+          reloaded: true,
+          totalEntries: updatedDocs.allObjects.length,
+          sources: updatedSources,
+          message: allSynced
+            ? `New commits in ${changed.map((s) => s.repo).join(', ')}; meta documentation reloaded in place.`
+            : `Reloaded meta documentation for ${changed.map((s) => s.repo).join(', ')}, but one or more upstream archives lagged behind git refs; will recheck on next poll.`,
+        },
+        { headers: noStore }
+      );
+    } catch (err) {
+      console.error('check-update in-place reload error:', err);
+      return NextResponse.json(
+        {
+          ...base,
+          ok: false,
+          upToDate: false,
+          deployTriggered: false,
+          reloaded: false,
+          error: 'Failed to reload meta documentation.',
+        },
+        { status: 502, headers: noStore }
+      );
+    }
+  }
+
+  const state = checked.map((s) => `${s.repo}@${s.latest ?? s.deployed}`).join(' ');
   const now = Date.now();
   for (const [key, at] of deployedStates) if (now - at > SAME_STATE_COOLDOWN_MS) deployedStates.delete(key);
   if (deployedStates.has(state) || now - lastDeployAt < ANY_DEPLOY_COOLDOWN_MS) {
     return NextResponse.json(
-      { ...base, upToDate: false, deployTriggered: false, message: 'A redeploy for this change was already triggered; waiting for it to go live.' },
+      { ...base, upToDate: false, deployTriggered: false, reloaded: false, message: 'A redeploy for this change was already triggered; waiting for it to go live.' },
       { headers: noStore }
     );
   }
@@ -145,7 +287,7 @@ export async function GET(req: NextRequest) {
   const hook = process.env.VERCEL_DEPLOY_HOOK;
   if (!hook || !isValidHttpsUrl(hook)) {
     return NextResponse.json(
-      { ...base, upToDate: false, deployTriggered: false, error: 'VERCEL_DEPLOY_HOOK is not configured as an HTTPS URL.' },
+      { ...base, upToDate: false, deployTriggered: false, reloaded: false, error: 'VERCEL_DEPLOY_HOOK is not configured as an HTTPS URL.' },
       { status: 501, headers: noStore }
     );
   }
@@ -156,7 +298,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error('check-update deploy hook error:', err);
     return NextResponse.json(
-      { ...base, upToDate: false, deployTriggered: false, error: 'Failed to trigger the deploy hook.' },
+      { ...base, upToDate: false, deployTriggered: false, reloaded: false, error: 'Failed to trigger the deploy hook.' },
       { status: 502, headers: noStore }
     );
   }
@@ -172,6 +314,7 @@ export async function GET(req: NextRequest) {
       ...base,
       upToDate: false,
       deployTriggered: true,
+      reloaded: false,
       message: `New commits in ${changed.map((s) => s.repo).join(', ')}; redeploy started (live in a few minutes).`,
     },
     { headers: noStore }

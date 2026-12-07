@@ -2,14 +2,23 @@ import type { MetadataRoute } from 'next';
 import { getMetaDocs } from '@/lib/meta-store';
 import { hrefForSuggestion, type SuggestionType } from '@/lib/suggestions';
 import { siteUrl } from '@/lib/site-url';
+import type { MetaDocsData } from '@/lib/types';
 
-// Built with the site; every meta sync is a new deploy, so the sitemap always matches the docs.
-export const dynamic = 'force-static';
+// Dynamically generated from the active in-memory meta docs (memoized per docs instance,
+// cached at Nginx for 10m) so live reloads update sitemap.xml without rebuilding the app.
+export const dynamic = 'force-dynamic';
 
 const SECTIONS = ['Commands', 'Tags', 'Events', 'Mechanisms', 'ObjectTypes', 'Languages', 'Actions'];
 
+let cachedDocs: MetaDocsData | null = null;
+let cachedSitemap: MetadataRoute.Sitemap | null = null;
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const docs = await getMetaDocs();
+  if (cachedDocs === docs && cachedSitemap) {
+    return cachedSitemap;
+  }
+
   const base = siteUrl();
   const lastModified = new Date(docs.lastReload || Date.now());
 
@@ -34,5 +43,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: obj.type === 'Command' || obj.type === 'Event' ? 0.6 : 0.5,
     });
   }
+
+  cachedDocs = docs;
+  cachedSitemap = entries;
   return entries;
 }

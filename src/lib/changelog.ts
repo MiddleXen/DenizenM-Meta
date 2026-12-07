@@ -55,8 +55,8 @@ export function buildMetaIndex(docs: MetaDocsData): MetaIndex {
   return { generatedAt: docs.lastReload, sourceCommits: docs.sourceCommits || {}, entries };
 }
 
-function parseSource(url: string): { repo: string; branch: string } | null {
-  const m = /github\.com\/([^/]+\/[^/]+)\/archive\/(?:refs\/heads\/)?(.+)\.zip$/i.exec(url);
+export function parseGitHubSourceUrl(url: string): { repo: string; branch: string } | null {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/archive\/(?:refs\/heads\/)?(.+)\.zip$/i.exec(url);
   return m ? { repo: m[1], branch: m[2] } : null;
 }
 
@@ -133,12 +133,16 @@ export function productionSiteUrl(): string | null {
 }
 
 /** Previous index + changelog: the live site's or the local files', whichever is newer. Call before overwriting. */
-export async function loadPreviousState(outDir: string): Promise<{ index: MetaIndex | null; changelog: Changelog | null; from: string }> {
+export async function loadPreviousState(
+  outDir: string,
+  options?: { localOnly?: boolean }
+): Promise<{ index: MetaIndex | null; changelog: Changelog | null; from: string }> {
   const local = {
     index: readJson<MetaIndex>(path.join(outDir, 'meta-index.json')),
     changelog: readJson<Changelog>(path.join(outDir, 'changelog.json')),
     from: 'local files',
   };
+  if (options?.localOnly) return local;
   const site = productionSiteUrl();
   if (!site) return local;
   const [index, changelog] = await Promise.all([
@@ -157,7 +161,7 @@ export async function buildChangelog(
 ): Promise<{ changelog: Changelog; update: MetaUpdate | null }> {
   const sourceUrls = Object.keys(index.sourceCommits);
   const parsed = sourceUrls
-    .map((url) => ({ url, ...parseSource(url) }))
+    .map((url) => ({ url, ...parseGitHubSourceUrl(url) }))
     .filter((s): s is { url: string; repo: string; branch: string } => !!s.repo);
 
   const feeds = new Map<string, CommitInfo[]>();

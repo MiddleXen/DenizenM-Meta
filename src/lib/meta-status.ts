@@ -7,6 +7,11 @@ const TTL_MS = 60_000;
 
 let cached: { at: number; value: MetaStatus | null } | null = null;
 
+/** Clears the in-memory status cache immediately after a live meta reload writes fresh changelog.json. */
+export function invalidateMetaStatusCache(): void {
+  cached = null;
+}
+
 /** Small summary of public/data/changelog.json for the footer and the "What's new" badge (cached for a minute). */
 export async function getMetaStatus(): Promise<MetaStatus | null> {
   if (cached && Date.now() - cached.at < TTL_MS) return cached.value;
