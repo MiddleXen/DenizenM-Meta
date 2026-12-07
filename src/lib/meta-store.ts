@@ -127,8 +127,13 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
 
     const writeAtomic = async (filePath: string, data: string): Promise<void> => {
       const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-      await fsp.writeFile(tmpPath, data);
-      await fsp.rename(tmpPath, filePath);
+      try {
+        await fsp.writeFile(tmpPath, data);
+        await fsp.rename(tmpPath, filePath);
+      } catch (err) {
+        await fsp.unlink(tmpPath).catch(() => {});
+        throw err;
+      }
     };
 
     // Persist atomically without blocking the event loop

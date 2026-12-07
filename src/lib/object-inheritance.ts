@@ -1,5 +1,5 @@
 import type { MetaObjectTypeObject } from './types';
-import { cleanTag } from './util';
+import { cleanTag, ownGet } from './util';
 
 /**
  * Fallback supertype map derived from DenizenM ObjectType hierarchy (`base` + `implements`)
@@ -128,21 +128,23 @@ export function setObjectInheritance(objectTypes: Record<string, MetaObjectTypeO
       if (base && base !== 'none') {
         if (base === 'elementtag') {
           reachesElement = true;
-        } else if (addParent(base) && objectTypes[base]) {
-          visit(objectTypes[base]);
+        } else if (addParent(base)) {
+          const baseOt = ownGet(objectTypes, base);
+          if (baseOt) visit(baseOt);
         }
       }
       for (const implRaw of ot.implementsNames || []) {
         const impl = (implRaw || '').trim().toLowerCase();
-        if (impl && impl !== 'none' && addParent(impl) && objectTypes[impl]) {
-          visit(objectTypes[impl]);
+        if (impl && impl !== 'none' && addParent(impl)) {
+          const implOt = ownGet(objectTypes, impl);
+          if (implOt) visit(implOt);
         }
       }
     };
 
     visit(rootOt);
 
-    if ((key.endsWith('tag') || key.endsWith('object')) && key !== 'objecttag' && objectTypes['objecttag']) {
+    if ((key.endsWith('tag') || key.endsWith('object')) && key !== 'objecttag' && ownGet(objectTypes, 'objecttag')) {
       addParent('objecttag');
     }
     if (reachesElement && key !== 'elementtag') {
@@ -221,7 +223,7 @@ export function expandInheritedQueries(dotQuery: string): string[] {
     typeKey = prefix + 'tag';
   }
 
-  const supers = supertypeMap[typeKey];
+  const supers = ownGet(supertypeMap, typeKey);
   if (supers && supers.length > 0) {
     return supers.map((s) => `${s}.${rest}`);
   }

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { load } from 'js-yaml';
+import { ownGet } from './util';
 
 export interface ExtraDataSets {
   biomes: Set<string>;
@@ -162,7 +163,7 @@ export function loadExtraData(): ExtraDataSets {
   }
 
   const getSet = (key: string): Set<string> => {
-    const list = raw[key.toLowerCase()] || [];
+    const list = ownGet(raw, key.toLowerCase()) || [];
     return new Set(list.map((s) => String(s).toLowerCase()));
   };
 
@@ -401,7 +402,7 @@ function scoreEventToken(
       const lit = inner.slice(1, -1);
       return lit === cleanQ ? 10 : 1;
     }
-    const validator = validators[inner];
+    const validator = ownGet(validators, inner);
     if (validator) {
       return validator(cleanQ, false);
     }

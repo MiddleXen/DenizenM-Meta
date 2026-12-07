@@ -5,7 +5,7 @@ import {
   getObjectTypeAsyncStatus,
 } from './async-safety';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
-import { encodePathSegment, stripMetaLinksToText } from './util';
+import { encodePathSegment, ownGet, stripMetaLinksToText } from './util';
 
 export type SuggestionType = 'Command' | 'Tag' | 'Event' | 'Mechanism' | 'Action' | 'Language' | 'ObjectType';
 
@@ -66,7 +66,7 @@ export function hrefForSuggestion(type: SuggestionType, cleanName: string): stri
 
 export function serializeSuggestions(list: SearchSuggestion[]): string {
   const compact: CompactSuggestionTuple[] = list.map((s) => {
-    const code = TYPE_TO_CODE[s.type] || 'C';
+    const code = ownGet(TYPE_TO_CODE, s.type) || 'C';
     const cleanDiff = s.cleanName === s.name.toLowerCase() ? '' : s.cleanName;
     if (s.keywords && s.keywords.length > 0) {
       return [code, s.name, cleanDiff, s.description, s.keywords];
@@ -81,7 +81,7 @@ export function parseSuggestionsPayload(raw: unknown): SearchSuggestion[] {
   return raw.map((entry): SearchSuggestion => {
     if (Array.isArray(entry)) {
       const [code, name, cleanDiff, description, keywords] = entry as CompactSuggestionTuple;
-      const type = CODE_TO_TYPE[code] || 'Command';
+      const type = ownGet(CODE_TO_TYPE, code) || 'Command';
       const cleanName = cleanDiff || String(name).toLowerCase();
       return {
         name: String(name),

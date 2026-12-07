@@ -10,6 +10,7 @@
  */
 
 import type { AsyncSafetyData } from './async-safety-parser';
+import { ownGet } from './util';
 
 export type { AsyncSafetyData } from './async-safety-parser';
 
@@ -155,7 +156,7 @@ function describeDeferQualifier(qualifier?: string): string {
 
 export function getCommandAsyncStatus(commandName: string): CommandAsyncInfo {
   const clean = commandName.trim().toLowerCase();
-  const marking = state().data.commands[clean];
+  const marking = ownGet(state().data.commands, clean);
   const runsAsync = !!marking?.runsAsync;
   const deferrable = !!marking?.deferrable;
   const conditional = !!marking?.runsAsyncConditional;

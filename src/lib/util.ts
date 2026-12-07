@@ -2,6 +2,12 @@ import { fixKeyboardLayout } from "./keyboard-layout";
 
 export const HEADER_LINE = "DenizenM Meta Documentation";
 
+/** Own-property lookup that never resolves Object.prototype keys like `constructor` or `__proto__`. */
+export function ownGet<T>(record: Record<string, T> | null | undefined, key: string): T | undefined {
+  if (!record || !Object.prototype.hasOwnProperty.call(record, key)) return undefined;
+  return record[key];
+}
+
 export function escapeForHTML(text: string): string {
   if (!text) return "";
   let res = text

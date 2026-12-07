@@ -9,7 +9,7 @@ import {
 } from './async-safety';
 import { matchEventPattern } from './meta-data';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
-import { cleanTag, stripMetaLinksToText } from './util';
+import { cleanTag, ownGet, stripMetaLinksToText } from './util';
 import { FEATURES_STYLE_RE_SRC } from './card-height';
 import { hrefForSuggestion } from './suggestions';
 import {
@@ -70,6 +70,7 @@ export interface SplitDocModel extends DocViewModel {
 
 const restBuilders = new WeakMap<SplitDocModel, () => string>();
 const rootModels = new WeakSet<SplitDocModel>();
+const queryModelKeys = new WeakMap<SplitDocModel, string>();
 
 // Cache is bound to the docs object identity, so a meta reload invalidates everything automatically.
 let cacheDocs: MetaDocsData | null = null;
@@ -102,9 +103,11 @@ export function getRestHtml(model: SplitDocModel): string {
     return html;
   }
 
-  // Only retain restHtml on cached parameterized queries when it fits our memory budget;
-  // huge dynamic queries (e.g. broad Search `?id=e`) are returned without pinning megabytes in heap.
-  if (html.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES) {
+  // Only retain restHtml on cached parameterized queries when the model is still resident
+  // in queryModelCache and fits our memory budget; prevents counter drift after eviction
+  // and avoids pinning huge dynamic queries (e.g. broad Search `?id=e`) in heap.
+  const cacheKey = queryModelKeys.get(model);
+  if (html.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES && cacheKey !== undefined && queryModelCache.get(cacheKey) === model) {
     restBuilders.delete(model);
     model.restHtml = html;
     cachedQueryRestBytes += html.length;
@@ -158,26 +161,29 @@ function matchInheritedTags(tagList: MetaTagObject[], cleanId: string): MetaTagO
 }
 
 function findExactObjectType(docs: MetaDocsData, clean: string): MetaObjectTypeObject | undefined {
-  return docs.objectTypes[clean] || docs.objectTypes[clean + 'tag'];
+  return ownGet(docs.objectTypes, clean) || ownGet(docs.objectTypes, clean + 'tag');
 }
 
 function findExactMechanism(docs: MetaDocsData, clean: string): MetaMechanismObject | undefined {
-  if (docs.mechanisms[clean]) return docs.mechanisms[clean];
+  const direct = ownGet(docs.mechanisms, clean);
+  if (direct) return direct;
   if (clean.includes('.')) {
     const dotIdx = clean.indexOf('.');
     const prefix = clean.slice(0, dotIdx);
     const mechName = clean.slice(dotIdx + 1);
     if (prefix && mechName) {
       const directOt =
-        docs.objectTypes[prefix] || (!prefix.endsWith('tag') ? docs.objectTypes[prefix + 'tag'] : undefined);
-      if (directOt && docs.mechanisms[`${directOt.cleanName}.${mechName}`]) {
-        return docs.mechanisms[`${directOt.cleanName}.${mechName}`];
+        ownGet(docs.objectTypes, prefix) || (!prefix.endsWith('tag') ? ownGet(docs.objectTypes, prefix + 'tag') : undefined);
+      const viaDirectOt = directOt ? ownGet(docs.mechanisms, `${directOt.cleanName}.${mechName}`) : undefined;
+      if (viaDirectOt) {
+        return viaDirectOt;
       }
-      if (!prefix.endsWith('tag') && docs.mechanisms[`${prefix}tag.${mechName}`]) {
-        return docs.mechanisms[`${prefix}tag.${mechName}`];
+      if (!prefix.endsWith('tag')) {
+        const viaTagPrefix = ownGet(docs.mechanisms, `${prefix}tag.${mechName}`);
+        if (viaTagPrefix) return viaTagPrefix;
       }
     }
-    const inherited = expandInheritedQueries(clean).map((t) => docs.mechanisms[t]).find(Boolean);
+    const inherited = expandInheritedQueries(clean).map((t) => ownGet(docs.mechanisms, t)).find(Boolean);
     if (inherited) return inherited;
     if (mechName) {
       const byName = Object.values(docs.mechanisms).filter((m) => m.mechName.toLowerCase() === mechName);
@@ -192,8 +198,8 @@ function findExactMechanism(docs: MetaDocsData, clean: string): MetaMechanismObj
 function findExactAction(docs: MetaDocsData, clean: string): MetaActionObject | undefined {
   const actKey = normalizeScriptQuery(clean).strippedEvent;
   return (
-    docs.actions[actKey] ||
-    docs.actions['on ' + actKey] ||
+    ownGet(docs.actions, actKey) ||
+    ownGet(docs.actions, 'on ' + actKey) ||
     Object.values(docs.actions).find((a) => {
       const candidates = a.cleanActions || (a.actions ? a.actions.map((s) => s.toLowerCase()) : []);
       return candidates.some((ca) => ca === actKey || ca === 'on ' + actKey);
@@ -205,7 +211,7 @@ function findExactEvent(docs: MetaDocsData, clean: string): MetaEventObject | un
   const evtKey = normalizeScriptQuery(clean).strippedEvent;
   if (!evtKey) return undefined;
   const exact =
-    docs.events[evtKey] ||
+    ownGet(docs.events, evtKey) ||
     Object.values(docs.events).find((e) => e.cleanEvents.some((ce) => ce === evtKey));
   if (exact) return exact;
 
@@ -453,6 +459,7 @@ export async function getDocModel(kind: DocKind, rawId: string | null): Promise<
     if (result.restHtml) {
       cachedQueryRestBytes += result.restHtml.length;
     }
+    queryModelKeys.set(result, key);
     queryModelCache.set(key, result);
     evictQueryCacheIfNeeded();
   }
@@ -539,7 +546,7 @@ export async function buildDocPageMetadata(
 
   if (kind === 'Commands') {
     const cmdKey = normalizeScriptQuery(clean).strippedCmd;
-    const cmd = docs.commands[cmdKey];
+    const cmd = ownGet(docs.commands, cmdKey);
     if (cmd) {
       const asyncInfo = getCommandAsyncStatus(cmd.name);
       const asyncLabel = asyncInfo.runsAsync
@@ -556,11 +563,11 @@ export async function buildDocPageMetadata(
   } else if (kind === 'Tags') {
     const tagKey = cleanTag(clean).trim();
     let tag =
-      docs.tags[tagKey] ||
+      ownGet(docs.tags, tagKey) ||
       Object.values(docs.tags).find((t) => t.cleanName.replace(/tag\./g, '.') === tagKey);
     if (!tag && tagKey.includes('.')) {
       const targets = expandInheritedQueries(tagKey);
-      tag = targets.map((t) => docs.tags[t]).find(Boolean);
+      tag = targets.map((t) => ownGet(docs.tags, t)).find(Boolean);
     }
     if (tag) {
       const asyncInfo = getTagAsyncStatus(tag.cleanedName || tag.cleanName, tag.beforeDot, tag.afterDotCleaned, tag.sourceFile);
@@ -606,7 +613,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM object type ${ot.name} documentation.`, hrefForSuggestion('ObjectType', ot.cleanName));
     }
   } else if (kind === 'Languages') {
-    const lang = docs.languages[clean];
+    const lang = ownGet(docs.languages, clean);
     if (lang) {
       const title = `${lang.name} • Language Guide | DenizenM Meta`;
       const desc = cleanPlainSummary(lang.description);

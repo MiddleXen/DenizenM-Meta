@@ -42,12 +42,26 @@ const MAX_DEPLOYED_STATES = 64;
 const VALID_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VALID_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
+function isValidRepo(repo: string): boolean {
+  if (!VALID_REPO_RE.test(repo) || repo.includes('..')) return false;
+  const [owner, name] = repo.split('/');
+  return Boolean(owner && name && owner !== '.' && name !== '.');
+}
+
+function isValidHttpsUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 let lastDeployAt = 0;
 const deployedStates = new Map<string, number>();
 
 /** Head commit of a branch via git's smart-HTTP ref listing: no token and no REST API rate limit. */
 async function branchHead(repo: string, branch: string): Promise<string | null> {
-  if (!VALID_REPO_RE.test(repo) || !VALID_BRANCH_RE.test(branch) || branch.includes('..')) {
+  if (!isValidRepo(repo) || !VALID_BRANCH_RE.test(branch) || branch.includes('..')) {
     throw new Error('Invalid repository or branch identifier');
   }
   const res = await fetch(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, {
@@ -129,9 +143,9 @@ export async function GET(req: NextRequest) {
   }
 
   const hook = process.env.VERCEL_DEPLOY_HOOK;
-  if (!hook) {
+  if (!hook || !isValidHttpsUrl(hook)) {
     return NextResponse.json(
-      { ...base, upToDate: false, deployTriggered: false, error: 'VERCEL_DEPLOY_HOOK is not set in the project environment.' },
+      { ...base, upToDate: false, deployTriggered: false, error: 'VERCEL_DEPLOY_HOOK is not configured as an HTTPS URL.' },
       { status: 501, headers: noStore }
     );
   }

@@ -4,6 +4,7 @@ import { cleanPlainSummary } from '@/lib/doc-pages';
 import { hrefForSuggestion, type SuggestionType } from '@/lib/suggestions';
 import { fixKeyboardLayout } from '@/lib/keyboard-layout';
 import { publicSiteOrigin } from '@/lib/site-url';
+import { ownGet } from '@/lib/util';
 import type {
   AnyMetaObject,
   MetaCommandObject,
@@ -147,7 +148,7 @@ export async function GET(req: NextRequest) {
     if (parts.length > 0) {
       types = new Set();
       for (const raw of parts) {
-        const t = TYPE_ALIASES[raw.toLowerCase()];
+        const t = ownGet(TYPE_ALIASES, raw.toLowerCase());
         if (!t) {
           const safeRaw = raw.slice(0, 40);
           return NextResponse.json(usage(origin, `Unknown type '${safeRaw}'.`), { status: 400, headers: CORS_HEADERS });

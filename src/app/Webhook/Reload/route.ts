@@ -22,6 +22,15 @@ const RELOAD_COOLDOWN_MS = 15_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
 let lastReloadAt = 0;
+let reloadInFlight = false;
+
+function isValidHttpsUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 function safeEqual(a: string, b: string): boolean {
   // Compare SHA-256 digests so timing never leaks secret length.
@@ -42,13 +51,13 @@ function isHeaderAuthorized(req: NextRequest, secret: string): boolean {
 
 class BodyTooLargeError extends Error {}
 
-async function readBoundedText(req: NextRequest, maxBytes: number): Promise<string> {
+async function readBoundedBuffer(req: NextRequest, maxBytes: number): Promise<Buffer> {
   const contentLength = Number(req.headers.get('content-length') || 0);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     throw new BodyTooLargeError();
   }
   const body = req.body;
-  if (!body) return '';
+  if (!body) return Buffer.alloc(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -67,7 +76,7 @@ async function readBoundedText(req: NextRequest, maxBytes: number): Promise<stri
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks, total).toString('utf8');
+  return Buffer.concat(chunks, total);
 }
 
 const isVercel = () => Boolean(process.env.VERCEL);
@@ -85,9 +94,9 @@ export async function POST(req: NextRequest) {
   if (!authorized) {
     const signature = req.headers.get('x-hub-signature-256');
     if (signature) {
-      let rawBody: string;
+      let rawBody: Buffer;
       try {
-        rawBody = await readBoundedText(req, MAX_WEBHOOK_BODY_BYTES);
+        rawBody = await readBoundedBuffer(req, MAX_WEBHOOK_BODY_BYTES);
       } catch (err) {
         if (err instanceof BodyTooLargeError) {
           return NextResponse.json(
@@ -100,7 +109,7 @@ export async function POST(req: NextRequest) {
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
-      const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+      const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
       authorized = safeEqual(signature.trim(), expected);
     }
   }
@@ -115,11 +124,11 @@ export async function POST(req: NextRequest) {
 
   if (isVercel()) {
     const hook = process.env.VERCEL_DEPLOY_HOOK;
-    if (!hook) {
+    if (!hook || !isValidHttpsUrl(hook)) {
       return NextResponse.json(
         {
           success: false,
-          error: 'On Vercel this webhook redeploys the site, but VERCEL_DEPLOY_HOOK is not set in the project environment.',
+          error: 'On Vercel this webhook redeploys the site, but VERCEL_DEPLOY_HOOK is not configured as an HTTPS URL.',
         },
         { status: 501, headers: NO_STORE_HEADERS }
       );
@@ -146,19 +155,22 @@ export async function POST(req: NextRequest) {
   }
 
   const now = Date.now();
-  if (now - lastReloadAt < RELOAD_COOLDOWN_MS) {
+  if (reloadInFlight || now - lastReloadAt < RELOAD_COOLDOWN_MS) {
     return NextResponse.json(
       {
         success: true,
         mode: 'reload',
         cooldown: true,
-        message: 'Meta documentation was reloaded very recently; skipping duplicate trigger.',
+        message: reloadInFlight
+          ? 'A meta documentation reload is already in progress.'
+          : 'Meta documentation was reloaded very recently; skipping duplicate trigger.',
         timestamp: new Date().toISOString(),
       },
       { status: 202, headers: NO_STORE_HEADERS }
     );
   }
 
+  reloadInFlight = true;
   try {
     const updatedDocs = await reloadMetaDocs();
     lastReloadAt = Date.now();
@@ -194,6 +206,8 @@ export async function POST(req: NextRequest) {
       { success: false, error: 'Failed to reload meta documentation.' },
       { status: 500, headers: NO_STORE_HEADERS }
     );
+  } finally {
+    reloadInFlight = false;
   }
 }
 

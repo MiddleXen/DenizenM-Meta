@@ -13,6 +13,7 @@ import path from 'node:path';
 import type { MetaDocsData, BaseMetaObject } from './types';
 import type { ChangeEntry, ChangeEntryType, Changelog, CommitInfo, MetaUpdate, SourceState } from './changelog-types';
 import { hrefForSuggestion } from './suggestions';
+import { ownGet } from './util';
 
 export interface MetaIndex {
   generatedAt: string;
@@ -194,18 +195,18 @@ export async function buildChangelog(
     const removed: ChangeEntry[] = [];
     const changed: ChangeEntry[] = [];
     for (const [key, [hash, name]] of Object.entries(index.entries)) {
-      const old = prev.index.entries[key];
+      const old = ownGet(prev.index.entries, key);
       if (!old) added.push(entryFromKey(key, name));
       else if (old[0] !== hash) changed.push(entryFromKey(key, name));
     }
     for (const [key, [, name]] of Object.entries(prev.index.entries)) {
-      if (!index.entries[key]) removed.push(entryFromKey(key, name));
+      if (!ownGet(index.entries, key)) removed.push(entryFromKey(key, name));
     }
 
     const changedSources: MetaUpdate['sources'] = [];
     for (const s of parsed) {
-      const sha = index.sourceCommits[s.url];
-      const fromSha = prev.index.sourceCommits?.[s.url];
+      const sha = ownGet(index.sourceCommits, s.url);
+      const fromSha = ownGet(prev.index.sourceCommits, s.url);
       if (!sha || sha === fromSha) continue;
       const feed = feeds.get(s.url) || [];
       const start = feed.findIndex((c) => c.sha === sha);

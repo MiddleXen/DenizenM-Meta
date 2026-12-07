@@ -20,6 +20,7 @@ import {
   escapeForHTML,
   escapeHtmlAttr,
   escapeQuickSimple,
+  ownGet,
   stripMetaLinksToText,
   urlSafe,
 } from './util';
@@ -300,7 +301,7 @@ export function generateTagExample(
   if (parts.length > 2 || parts.length === 0) {
     return null;
   }
-  const baseTypeObj = objectTypes[tag.beforeDot.toLowerCase()];
+  const baseTypeObj = ownGet(objectTypes, tag.beforeDot.toLowerCase());
   let baseText: string;
   if (!baseTypeObj) {
     baseText = parts[0].text;
@@ -310,7 +311,7 @@ export function generateTagExample(
     return null;
   }
 
-  const returnTypeObj = objectTypes[(tag.returns || '').toLowerCase().split('(')[0]];
+  const returnTypeObj = ownGet(objectTypes, (tag.returns || '').toLowerCase().split('(')[0]);
 
   const lastPart = parts[parts.length - 1];
   const requiresParam = parts.length === 1 ? tag.requiresParam : (lastPart.parameter !== undefined && !lastPart.parameter.endsWith(')'));
@@ -330,7 +331,7 @@ export function generateTagExample(
     param = SAMPLE_DECIMALS[Math.floor(rng() * SAMPLE_DECIMALS.length)];
   } else {
     const cleanParam = paramLabel.toLowerCase().replace(/[<>().,]/g, '');
-    const inputType = objectTypes[cleanParam] || objectTypes[cleanParam + 'tag'];
+    const inputType = ownGet(objectTypes, cleanParam) || ownGet(objectTypes, cleanParam + 'tag');
     if (!inputType || !inputType.exampleValues || inputType.exampleValues.length === 0) {
       return null;
     }
@@ -348,7 +349,7 @@ export function generateMechanismExample(
   objectTypes: Record<string, MetaObjectTypeObject>,
   rng: () => number = Math.random
 ): string | null {
-  const baseObjType = objectTypes[mech.mechObject.toLowerCase()];
+  const baseObjType = ownGet(objectTypes, mech.mechObject.toLowerCase());
   if (!baseObjType || !baseObjType.generatedExampleAdjust) {
     return null;
   }
@@ -365,7 +366,7 @@ export function generateMechanismExample(
     paramSet = SAMPLE_DECIMALS;
   } else {
     const inputBase = input.split('(')[0].trim();
-    const inputObjType = objectTypes[input] || objectTypes[inputBase] || objectTypes[inputBase + 'tag'];
+    const inputObjType = ownGet(objectTypes, input) || ownGet(objectTypes, inputBase) || ownGet(objectTypes, inputBase + 'tag');
     if (inputObjType && inputObjType.exampleValues && inputObjType.exampleValues.length > 0) {
       paramSet = inputObjType.exampleValues;
     }
@@ -451,8 +452,17 @@ export async function downloadFile(url: string, destPath: string, forceDownload 
   }
   const buf = await readBoundedResponseBuffer(res, MAX_ARCHIVE_BYTES);
   const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, buf);
-  fs.renameSync(tmpPath, destPath);
+  try {
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
   return buf;
 }
 
@@ -1303,36 +1313,41 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
   for (const ext of extensions) {
     const tType = ext.targetType.trim().toLowerCase();
     const tName = ext.targetName.trim().toLowerCase();
-    if (tType === 'command' && commands[tName]) {
-      applyExtensionToObject(commands[tName], ext);
+    if (tType === 'command') {
+      const cmdTarget = ownGet(commands, tName);
+      if (cmdTarget) applyExtensionToObject(cmdTarget, ext);
     } else if (tType === 'tag') {
       const tagKey = cleanTag(ext.targetName).toLowerCase();
-      if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
+      const tagTarget = ownGet(tags, tagKey);
+      if (tagTarget) applyExtensionToObject(tagTarget, ext);
     } else if (tType === 'mechanism') {
       const mechKey = tName.replace(/^<|>$/g, '');
-      if (mechanisms[mechKey]) applyExtensionToObject(mechanisms[mechKey], ext);
+      const mechTarget = ownGet(mechanisms, mechKey);
+      if (mechTarget) applyExtensionToObject(mechTarget, ext);
     } else if (tType === 'property') {
       const mechKey = tName.replace(/^<|>$/g, '');
       const tagKey = cleanTag(ext.targetName).toLowerCase();
-      let mechTarget = mechanisms[mechKey];
+      let mechTarget = ownGet(mechanisms, mechKey);
       if (!mechTarget && tagKey) {
         const candidates = Object.values(mechanisms).filter((m) => cleanTag(m.cleanName).toLowerCase() === tagKey);
         if (candidates.length === 1) mechTarget = candidates[0];
       }
       if (mechTarget) applyExtensionToObject(mechTarget, ext);
-      if (tags[tagKey]) applyExtensionToObject(tags[tagKey], ext);
+      const tagTarget = ownGet(tags, tagKey);
+      if (tagTarget) applyExtensionToObject(tagTarget, ext);
     } else if (tType === 'event') {
       const evtKey = tName.replace(/[<>'()]/g, '').replace(/^on\s+/, '');
-      const evt = events[evtKey] || Object.values(events).find((e) => e.cleanEvents.includes(evtKey));
+      const evt = ownGet(events, evtKey) || Object.values(events).find((e) => e.cleanEvents.includes(evtKey));
       if (evt) applyExtensionToObject(evt, ext);
     } else if (tType === 'action') {
       const actKey = tName.replace(/^on\s+/, '');
-      const act = actions[tName] || actions[actKey] || actions['on ' + actKey];
+      const act = ownGet(actions, tName) || ownGet(actions, actKey) || ownGet(actions, 'on ' + actKey);
       if (act) applyExtensionToObject(act, ext);
-    } else if (tType === 'language' && languages[tName]) {
-      applyExtensionToObject(languages[tName], ext);
+    } else if (tType === 'language') {
+      const langTarget = ownGet(languages, tName);
+      if (langTarget) applyExtensionToObject(langTarget, ext);
     } else if (tType === 'objecttype') {
-      const ot = objectTypes[tName] || objectTypes[tName + 'tag'];
+      const ot = ownGet(objectTypes, tName) || ownGet(objectTypes, tName + 'tag');
       if (ot) applyExtensionToObject(ot, ext);
     }
   }
@@ -1352,14 +1367,17 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
       }
     }
     for (const pKey of parents) {
-      if (objectTypes[pKey] && pKey !== ot.cleanName) {
+      if (ownGet(objectTypes, pKey) && pKey !== ot.cleanName) {
         if (!extendedBySets.has(pKey)) extendedBySets.set(pKey, new Set());
         extendedBySets.get(pKey)!.add(ot.name);
       }
     }
   }
   for (const [pKey, children] of extendedBySets.entries()) {
-    objectTypes[pKey].extendedBy = Array.from(children).sort((a, b) => a.localeCompare(b));
+    const parentOt = ownGet(objectTypes, pKey);
+    if (parentOt) {
+      parentOt.extendedBy = Array.from(children).sort((a, b) => a.localeCompare(b));
+    }
   }
 
   // Helper for tag lookup walking the real ObjectType inheritance graph (baseType + implements)
@@ -1367,14 +1385,15 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
     const cleaned = cleanTag(rawTag).toLowerCase();
     if (visited.has(cleaned)) return null;
     visited.add(cleaned);
-    if (tags[cleaned]) {
-      return tags[cleaned];
+    const directTag = ownGet(tags, cleaned);
+    if (directTag) {
+      return directTag;
     }
     const dotIndex = cleaned.indexOf('.');
     if (dotIndex > 0) {
       const tagBase = cleaned.slice(0, dotIndex);
       const rest = cleaned.slice(dotIndex);
-      const ot = objectTypes[tagBase] || (!tagBase.endsWith('tag') ? objectTypes[tagBase + 'tag'] : undefined);
+      const ot = ownGet(objectTypes, tagBase) || (!tagBase.endsWith('tag') ? ownGet(objectTypes, tagBase + 'tag') : undefined);
       if (ot) {
         if (ot.cleanName !== tagBase) {
           const direct = findTag(ot.cleanName + rest, visited);
@@ -1501,7 +1520,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         html += renderGuideRow(tag.guide);
         if (tag.returns) {
           const returnBase = tag.returns.split('(')[0].trim().toLowerCase();
-          if (returnBase && objectTypes[returnBase]) {
+          if (returnBase && ownGet(objectTypes, returnBase)) {
             html += tableLine('default tr-returns', 'Returns', `<a href="/Docs/ObjectTypes/${encodeURIComponent(returnBase)}">${escapeForHTML(tag.returns)}</a>`, false);
           } else {
             html += tableLine('default tr-returns', 'Returns', tag.returns, true);
@@ -1579,7 +1598,7 @@ export async function loadAllMetaDocs(sources: string[] = DEFAULT_SOURCES, force
         html += renderGuideRow(mech.guide);
         html += tableLine('default', 'Object', `<a href="/Docs/ObjectTypes/${encodeURIComponent(mech.mechObject.toLowerCase())}">${escapeForHTML(mech.mechObject)}</a>`, false);
         const inputBase = mech.input ? mech.input.split('(')[0].trim().toLowerCase() : '';
-        if (inputBase && objectTypes[inputBase]) {
+        if (inputBase && ownGet(objectTypes, inputBase)) {
           html += tableLine('default', 'Input', `<a href="/Docs/ObjectTypes/${encodeURIComponent(inputBase)}">${escapeForHTML(mech.input)}</a>`, false);
         } else {
           html += tableLine('default', 'Input', mech.input, true);
