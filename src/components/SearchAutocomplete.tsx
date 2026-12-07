@@ -72,7 +72,7 @@ export function preloadSuggestions(): void {
 }
 
 function buildHighlightTokens(rawQuery: string): { regex: RegExp; lowerSet: Set<string> } | null {
-  const clean = rawQuery.trim().replace(/^<|>$/g, '');
+  const clean = rawQuery.trim().slice(0, 200).replace(/^<|>$/g, '');
   if (!clean) return null;
 
   // Split on whitespace and also include dot-separated sub-tokens (so `player.name` highlights `Player` and `name` in `<PlayerTag.name>`)
@@ -83,7 +83,9 @@ function buildHighlightTokens(rawQuery: string): { regex: RegExp; lowerSet: Set<
   if (rawTokens.length === 0) return null;
 
   // Sort longest first so multi-char tokens match before single-char prefixes
-  const unique = Array.from(new Set(rawTokens)).sort((a, b) => b.length - a.length);
+  const unique = Array.from(new Set(rawTokens))
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 20);
   const escaped = unique.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return {
     regex: new RegExp(`(${escaped.join('|')})`, 'gi'),

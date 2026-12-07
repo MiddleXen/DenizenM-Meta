@@ -49,7 +49,8 @@ export function ThemeProvider({
         requestAnimationFrame(() => root.classList.remove('theme-switching'));
       });
 
-      document.cookie = `cookie_theme=${t}; path=/; max-age=31536000; SameSite=Lax`;
+      const secureFlag = window.location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = `cookie_theme=${t}; path=/; max-age=31536000; SameSite=Lax${secureFlag}`;
       try {
         localStorage.setItem('theme', t);
       } catch (_) {}

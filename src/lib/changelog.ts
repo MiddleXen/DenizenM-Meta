@@ -85,10 +85,14 @@ export async function fetchCommitFeed(repo: string, branch: string): Promise<Com
     const content = decodeXml(/<content[^>]*>([\s\S]*?)<\/content>/.exec(e)?.[1] || '');
     const fullMessage = decodeXml(content.replace(/<[^>]+>/g, '')).trim();
     const title = (fullMessage.split('\n')[0] || decodeXml(/<title>([\s\S]*?)<\/title>/.exec(e)?.[1] || '')).trim();
+    const rawHref = decodeXml(/<link[^>]*href="([^"]+)"/.exec(e)?.[1] || '');
+    const safeCommitUrl = /^https:\/\/github\.com\//i.test(rawHref)
+      ? rawHref
+      : `https://github.com/${repo}/commit/${sha}`;
     out.push({
       sha,
       title: title.length > 160 ? title.slice(0, 159) + '…' : title,
-      url: decodeXml(/<link[^>]*href="([^"]+)"/.exec(e)?.[1] || `https://github.com/${repo}/commit/${sha}`),
+      url: safeCommitUrl,
       date: /<updated>([^<]+)<\/updated>/.exec(e)?.[1] || '',
       author: decodeXml(/<author>\s*<name>([^<]*)<\/name>/.exec(e)?.[1] || ''),
     });

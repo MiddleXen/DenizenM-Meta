@@ -17,26 +17,57 @@ export const dynamic = 'force-dynamic';
  * Self-hosted (`npm start`), it reloads the meta in place.
  */
 
+const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024; // 1 MiB cap for GitHub webhook HMAC verification
+const RELOAD_COOLDOWN_MS = 15_000;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
+let lastReloadAt = 0;
+
 function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+  // Compare SHA-256 digests so timing never leaks secret length.
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
-function isAuthorized(req: NextRequest, rawBody: string, secret: string): boolean {
+function isHeaderAuthorized(req: NextRequest, secret: string): boolean {
   const authHeader = req.headers.get('authorization');
   if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
     if (safeEqual(authHeader.slice(7).trim(), secret)) return true;
   }
   const headerToken = req.headers.get('x-webhook-token');
   if (headerToken && safeEqual(headerToken.trim(), secret)) return true;
-
-  const signature = req.headers.get('x-hub-signature-256');
-  if (signature) {
-    const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
-    if (safeEqual(signature.trim(), expected)) return true;
-  }
   return false;
+}
+
+class BodyTooLargeError extends Error {}
+
+async function readBoundedText(req: NextRequest, maxBytes: number): Promise<string> {
+  const contentLength = Number(req.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new BodyTooLargeError();
+  }
+  const body = req.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new BodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 const isVercel = () => Boolean(process.env.VERCEL);
@@ -46,17 +77,40 @@ export async function POST(req: NextRequest) {
   if (!secret) {
     return NextResponse.json(
       { success: false, error: 'Webhook reload token is not configured on the server.' },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
-  const rawBody = await req.text().catch(() => '');
-  if (!isAuthorized(req, rawBody, secret)) {
-    return NextResponse.json({ success: false, error: 'Invalid token.' }, { status: 401 });
+  let authorized = isHeaderAuthorized(req, secret);
+  if (!authorized) {
+    const signature = req.headers.get('x-hub-signature-256');
+    if (signature) {
+      let rawBody: string;
+      try {
+        rawBody = await readBoundedText(req, MAX_WEBHOOK_BODY_BYTES);
+      } catch (err) {
+        if (err instanceof BodyTooLargeError) {
+          return NextResponse.json(
+            { success: false, error: 'Webhook payload too large.' },
+            { status: 413, headers: NO_STORE_HEADERS }
+          );
+        }
+        return NextResponse.json(
+          { success: false, error: 'Could not read webhook body.' },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+      authorized = safeEqual(signature.trim(), expected);
+    }
+  }
+
+  if (!authorized) {
+    return NextResponse.json({ success: false, error: 'Invalid token.' }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
   if (req.headers.get('x-github-event') === 'ping') {
-    return NextResponse.json({ success: true, message: 'pong' });
+    return NextResponse.json({ success: true, message: 'pong' }, { headers: NO_STORE_HEADERS });
   }
 
   if (isVercel()) {
@@ -67,26 +121,47 @@ export async function POST(req: NextRequest) {
           success: false,
           error: 'On Vercel this webhook redeploys the site, but VERCEL_DEPLOY_HOOK is not set in the project environment.',
         },
-        { status: 501 }
+        { status: 501, headers: NO_STORE_HEADERS }
       );
     }
     try {
-      const res = await fetch(hook, { method: 'POST', cache: 'no-store' });
+      const res = await fetch(hook, { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`Deploy hook answered ${res.status}`);
-      return NextResponse.json({
-        success: true,
-        mode: 'redeploy',
-        message: 'Redeploy triggered; the new meta goes live when the build finishes (usually 1-3 minutes).',
-        timestamp: new Date().toISOString(),
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          mode: 'redeploy',
+          message: 'Redeploy triggered; the new meta goes live when the build finishes (usually 1-3 minutes).',
+          timestamp: new Date().toISOString(),
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     } catch (err: unknown) {
       console.error('Webhook redeploy error:', err);
-      return NextResponse.json({ success: false, error: 'Failed to trigger the Vercel deploy hook.' }, { status: 502 });
+      return NextResponse.json(
+        { success: false, error: 'Failed to trigger the Vercel deploy hook.' },
+        { status: 502, headers: NO_STORE_HEADERS }
+      );
     }
+  }
+
+  const now = Date.now();
+  if (now - lastReloadAt < RELOAD_COOLDOWN_MS) {
+    return NextResponse.json(
+      {
+        success: true,
+        mode: 'reload',
+        cooldown: true,
+        message: 'Meta documentation was reloaded very recently; skipping duplicate trigger.',
+        timestamp: new Date().toISOString(),
+      },
+      { status: 202, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
     const updatedDocs = await reloadMetaDocs();
+    lastReloadAt = Date.now();
 
     try {
       revalidatePath('/', 'layout');
@@ -94,31 +169,37 @@ export async function POST(req: NextRequest) {
       // Normal in standalone / dev contexts
     }
 
-    return NextResponse.json({
-      success: true,
-      mode: 'reload',
-      message: 'Denizen meta documentation reloaded and revalidated successfully.',
-      timestamp: new Date().toISOString(),
-      totalEntries: updatedDocs.allObjects.length,
-      counts: {
-        commands: Object.keys(updatedDocs.commands).length,
-        tags: Object.keys(updatedDocs.tags).length,
-        events: Object.keys(updatedDocs.events).length,
-        mechanisms: Object.keys(updatedDocs.mechanisms).length,
-        objectTypes: Object.keys(updatedDocs.objectTypes).length,
-        languages: Object.keys(updatedDocs.languages).length,
-        actions: Object.keys(updatedDocs.actions).length,
+    return NextResponse.json(
+      {
+        success: true,
+        mode: 'reload',
+        message: 'Denizen meta documentation reloaded and revalidated successfully.',
+        timestamp: new Date().toISOString(),
+        totalEntries: updatedDocs.allObjects.length,
+        counts: {
+          commands: Object.keys(updatedDocs.commands).length,
+          tags: Object.keys(updatedDocs.tags).length,
+          events: Object.keys(updatedDocs.events).length,
+          mechanisms: Object.keys(updatedDocs.mechanisms).length,
+          objectTypes: Object.keys(updatedDocs.objectTypes).length,
+          languages: Object.keys(updatedDocs.languages).length,
+          actions: Object.keys(updatedDocs.actions).length,
+        },
       },
-    });
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err: unknown) {
     console.error('Webhook reload error:', err);
-    return NextResponse.json({ success: false, error: 'Failed to reload meta documentation.' }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: 'Failed to reload meta documentation.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }
 
 export function GET() {
   return NextResponse.json(
     { success: false, error: 'Use POST. The token goes in the Authorization or X-Webhook-Token header.' },
-    { status: 405, headers: { Allow: 'POST' } }
+    { status: 405, headers: { Allow: 'POST', ...NO_STORE_HEADERS } }
   );
 }

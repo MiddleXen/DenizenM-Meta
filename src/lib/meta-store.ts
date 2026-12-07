@@ -106,7 +106,7 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
           ? `${host}/data/denizen-meta.json`
           : `https://${host}/data/denizen-meta.json`;
         try {
-          const res = await fetch(cdnUrl, { cache: 'no-store' });
+          const res = await fetch(cdnUrl, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
           if (res.ok) {
             const hydrated = hydrateMetaDocs(await res.json());
             globalMetaDocs = hydrated;
@@ -120,22 +120,31 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
 
     // Download and parse fresh sources
     const docs = await loadAllMetaDocs(DEFAULT_SOURCES, forceReload);
+    if (docs.allObjects.length === 0 || (DEFAULT_SOURCES.length > 0 && docs.loadErrors.length >= DEFAULT_SOURCES.length)) {
+      throw new Error('Failed to load meta documentation from upstream sources; keeping existing dataset.');
+    }
     globalMetaDocs = docs;
 
-    // Persist asynchronously without blocking the event loop
+    const writeAtomic = async (filePath: string, data: string): Promise<void> => {
+      const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+      await fsp.writeFile(tmpPath, data);
+      await fsp.rename(tmpPath, filePath);
+    };
+
+    // Persist atomically without blocking the event loop
     try {
       const suggestionsStr = serializeSuggestions(buildSuggestionsFromDocs(docs));
       const jsonStr = serializeMetaDocs(docs);
 
       await fsp.mkdir(path.dirname(CACHE_FILE), { recursive: true }).catch(() => {});
-      await fsp.writeFile(CACHE_FILE, jsonStr).catch((err) => {
+      await writeAtomic(CACHE_FILE, jsonStr).catch((err) => {
         console.warn('Could not write CACHE_FILE (read-only fs on serverless is expected):', err?.message || err);
       });
 
       if (fs.existsSync(path.dirname(PRESET_FILE))) {
         await Promise.all([
-          fsp.writeFile(PRESET_FILE, jsonStr).catch(() => {}),
-          fsp.writeFile(SUGGESTIONS_FILE, suggestionsStr).catch(() => {}),
+          writeAtomic(PRESET_FILE, jsonStr).catch(() => {}),
+          writeAtomic(SUGGESTIONS_FILE, suggestionsStr).catch(() => {}),
         ]);
       }
     } catch (err) {
@@ -465,6 +474,20 @@ function renderGroupedCardsSplit<T extends AnyMetaObject>(
   };
 }
 
+const MAX_SEARCH_WORDS = 16;
+
+function splitBoundedWords(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const w of text.split(/\s+/)) {
+    if (!w || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+    if (out.length >= MAX_SEARCH_WORDS) break;
+  }
+  return out;
+}
+
 export function handleMetaPage<T extends AnyMetaObject>(
   objects: T[],
   search: string | null | undefined,
@@ -478,7 +501,7 @@ export function handleMetaPage<T extends AnyMetaObject>(
   if (!cleanSearch) {
     toDisplay = objects;
   } else {
-    const searchWords = cleanSearch.split(/\s+/).filter(Boolean);
+    const searchWords = splitBoundedWords(cleanSearch);
     scored = [];
     for (const o of objects) {
       const quality = getMatchQuality(o.searchHelper, cleanSearch, searchWords);
@@ -622,8 +645,8 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
       ? nq.strippedCmd
       : nq.cleaned;
 
-  const primaryWords = primarySearch.split(/\s+/).filter(Boolean);
-  const searchLowWords = primarySearch !== searchLow ? searchLow.split(/\s+/).filter(Boolean) : primaryWords;
+  const primaryWords = splitBoundedWords(primarySearch);
+  const searchLowWords = primarySearch !== searchLow ? splitBoundedWords(searchLow) : primaryWords;
   const inheritedTargets = primarySearch.includes('.') ? expandInheritedQueries(primarySearch) : [];
   const inheritedSet = inheritedTargets.length > 0 ? new Set(inheritedTargets) : null;
   const checkEventPattern = primarySearch.includes(' ');

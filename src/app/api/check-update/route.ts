@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import type { Changelog } from '@/lib/changelog-types';
+import { siteUrl } from '@/lib/site-url';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,9 +22,9 @@ export const dynamic = 'force-dynamic';
  */
 
 function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
 function isAuthorized(req: NextRequest, secret: string): boolean {
@@ -37,12 +38,18 @@ function isAuthorized(req: NextRequest, secret: string): boolean {
 const SAME_STATE_COOLDOWN_MS = 60 * 60 * 1000;
 /** No two deploys from this instance closer together than this, whatever changed. */
 const ANY_DEPLOY_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_DEPLOYED_STATES = 64;
+const VALID_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const VALID_BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
 let lastDeployAt = 0;
 const deployedStates = new Map<string, number>();
 
 /** Head commit of a branch via git's smart-HTTP ref listing: no token and no REST API rate limit. */
 async function branchHead(repo: string, branch: string): Promise<string | null> {
+  if (!VALID_REPO_RE.test(repo) || !VALID_BRANCH_RE.test(branch) || branch.includes('..')) {
+    throw new Error('Invalid repository or branch identifier');
+  }
   const res = await fetch(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`, {
     headers: { 'User-Agent': 'git/2.45 denizenm-meta-update-check' },
     cache: 'no-store',
@@ -74,8 +81,11 @@ export async function GET(req: NextRequest) {
     const localPath = path.join(process.cwd(), 'public', 'data', 'changelog.json');
     try {
       changelog = JSON.parse(await fsp.readFile(localPath, 'utf8')) as Changelog;
-    } catch {
-      const res = await fetch(`${req.nextUrl.origin}/data/changelog.json`, {
+    } catch (localErr) {
+      // Only fetch over HTTPS on Vercel serverless where static files may not be traced locally;
+      // use the trusted configured siteUrl() rather than attacker-controlled req.nextUrl.origin.
+      if (!process.env.VERCEL) throw localErr;
+      const res = await fetch(`${siteUrl()}/data/changelog.json`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(10_000),
       });
@@ -83,8 +93,9 @@ export async function GET(req: NextRequest) {
       changelog = (await res.json()) as Changelog;
     }
   } catch (err) {
+    console.error('check-update could not read changelog.json:', err);
     return NextResponse.json(
-      { ok: false, error: `Could not read this deployment's changelog.json: ${(err as Error).message}` },
+      { ok: false, error: 'Could not read deployment changelog.' },
       { status: 502, headers: noStore }
     );
   }
@@ -95,7 +106,8 @@ export async function GET(req: NextRequest) {
         const latest = await branchHead(s.repo, s.branch);
         return { repo: s.repo, branch: s.branch, deployed: s.sha, latest, changed: Boolean(latest && latest !== s.sha) };
       } catch (err) {
-        return { repo: s.repo, branch: s.branch, deployed: s.sha, latest: null, changed: false, error: (err as Error).message };
+        console.error(`check-update failed for ${s.repo}:`, err);
+        return { repo: s.repo, branch: s.branch, deployed: s.sha, latest: null, changed: false, error: 'Source check failed.' };
       }
     })
   );
@@ -128,13 +140,19 @@ export async function GET(req: NextRequest) {
     const res = await fetch(hook, { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`deploy hook answered HTTP ${res.status}`);
   } catch (err) {
+    console.error('check-update deploy hook error:', err);
     return NextResponse.json(
-      { ...base, upToDate: false, deployTriggered: false, error: `Failed to trigger the deploy: ${(err as Error).message}` },
+      { ...base, upToDate: false, deployTriggered: false, error: 'Failed to trigger the deploy hook.' },
       { status: 502, headers: noStore }
     );
   }
   lastDeployAt = now;
   deployedStates.set(state, now);
+  while (deployedStates.size > MAX_DEPLOYED_STATES) {
+    const oldest = deployedStates.keys().next().value;
+    if (oldest === undefined) break;
+    deployedStates.delete(oldest);
+  }
   return NextResponse.json(
     {
       ...base,

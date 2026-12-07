@@ -25,10 +25,13 @@ export function escapeHtmlAttr(text: string): string {
 export function urlSafe(input: string): string {
   if (!input) return "";
   return input
+    .replace(/[\x00-\x1f\x7f]/g, "")
     .replace(/</g, "%3C")
     .replace(/>/g, "%3E")
     .replace(/"/g, "%22")
-    .replace(/'/g, "%27");
+    .replace(/'/g, "%27")
+    .replace(/`/g, "%60")
+    .replace(/\s+/g, "%20");
 }
 
 export function escapeQuickSimple(content: string): string {

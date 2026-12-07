@@ -3,6 +3,7 @@ import { getAsyncTokens, getMetaDocs, getPluginBucket, searchAllObjects, SEARCH_
 import { cleanPlainSummary } from '@/lib/doc-pages';
 import { hrefForSuggestion, type SuggestionType } from '@/lib/suggestions';
 import { fixKeyboardLayout } from '@/lib/keyboard-layout';
+import { publicSiteOrigin } from '@/lib/site-url';
 import type {
   AnyMetaObject,
   MetaCommandObject,
@@ -44,6 +45,8 @@ const TYPE_ALIASES: Record<string, SuggestionType> = {
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
 const MAX_QUERY_LENGTH = 200;
+const MAX_TYPE_PARAM_LENGTH = 200;
+const MAX_TYPE_PARTS = 16;
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -110,30 +113,44 @@ function describe(obj: AnyMetaObject, origin: string, quality: number) {
 }
 
 export async function GET(req: NextRequest) {
-  const origin = req.nextUrl.origin;
+  const origin = publicSiteOrigin(req.nextUrl.origin);
   const params = req.nextUrl.searchParams;
-  const q = fixKeyboardLayout((params.get('q') || '').trim());
+  const rawQ = (params.get('q') || '').trim();
 
-  if (!q) {
+  if (!rawQ) {
     return NextResponse.json(usage(origin, 'Missing ?q= parameter.'), { status: 400, headers: CORS_HEADERS });
   }
-  if (q.length > MAX_QUERY_LENGTH) {
+  if (rawQ.length > MAX_QUERY_LENGTH) {
     return NextResponse.json(usage(origin, `Query too long (max ${MAX_QUERY_LENGTH} characters).`), {
       status: 400,
       headers: CORS_HEADERS,
     });
   }
+  const q = fixKeyboardLayout(rawQ);
 
   let types: Set<SuggestionType> | null = null;
   const typeParam = params.get('type');
   if (typeParam) {
+    if (typeParam.length > MAX_TYPE_PARAM_LENGTH) {
+      return NextResponse.json(usage(origin, 'Type filter parameter is too long.'), {
+        status: 400,
+        headers: CORS_HEADERS,
+      });
+    }
     const parts = typeParam.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > MAX_TYPE_PARTS) {
+      return NextResponse.json(usage(origin, `Too many type filters (max ${MAX_TYPE_PARTS}).`), {
+        status: 400,
+        headers: CORS_HEADERS,
+      });
+    }
     if (parts.length > 0) {
       types = new Set();
       for (const raw of parts) {
         const t = TYPE_ALIASES[raw.toLowerCase()];
         if (!t) {
-          return NextResponse.json(usage(origin, `Unknown type '${raw}'.`), { status: 400, headers: CORS_HEADERS });
+          const safeRaw = raw.slice(0, 40);
+          return NextResponse.json(usage(origin, `Unknown type '${safeRaw}'.`), { status: 400, headers: CORS_HEADERS });
         }
         types.add(t);
       }

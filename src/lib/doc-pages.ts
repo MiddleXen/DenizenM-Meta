@@ -29,7 +29,19 @@ export function isDocKind(v: string | null | undefined): v is DocKind {
   return !!v && (DOC_KINDS as readonly string[]).includes(v);
 }
 
-const MAX_CACHE_ENTRIES = 120;
+export const MAX_DOC_QUERY_LENGTH = 200;
+const MAX_QUERY_CACHE_ENTRIES = 48;
+/** Max size of one parameterized query's restHtml to keep pinned in RAM; larger dynamic queries are streamed/GC'd. */
+const MAX_CACHED_QUERY_REST_ITEM_BYTES = 512 * 1024;
+/** Total RAM budget for materialized restHtml across all cached parameterized queries. */
+const MAX_QUERY_REST_BYTES = 8 * 1024 * 1024;
+
+export function normalizeDocId(id: string | null | undefined): string | null {
+  if (!id) return null;
+  const collapsed = id.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return null;
+  return collapsed.length > MAX_DOC_QUERY_LENGTH ? collapsed.slice(0, MAX_DOC_QUERY_LENGTH).trimEnd() : collapsed;
+}
 /**
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
@@ -57,16 +69,48 @@ export interface SplitDocModel extends DocViewModel {
 }
 
 const restBuilders = new WeakMap<SplitDocModel, () => string>();
+const rootModels = new WeakSet<SplitDocModel>();
+
+// Cache is bound to the docs object identity, so a meta reload invalidates everything automatically.
+let cacheDocs: MetaDocsData | null = null;
+const rootModelCache = new Map<string, SplitDocModel>();
+const queryModelCache = new Map<string, SplitDocModel>();
+let cachedQueryRestBytes = 0;
+
+function evictQueryCacheIfNeeded(): void {
+  while (queryModelCache.size > MAX_QUERY_CACHE_ENTRIES || cachedQueryRestBytes > MAX_QUERY_REST_BYTES) {
+    const oldestKey = queryModelCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = queryModelCache.get(oldestKey);
+    queryModelCache.delete(oldestKey);
+    if (evicted && evicted.restHtml) {
+      cachedQueryRestBytes = Math.max(0, cachedQueryRestBytes - evicted.restHtml.length);
+    }
+  }
+}
 
 /** Materializes `model.restHtml` lazily on first `/api/doc-rest` request so SSR never joins megabytes of off-screen HTML. */
 export function getRestHtml(model: SplitDocModel): string {
   if (model.restHtml) return model.restHtml;
   const builder = restBuilders.get(model);
-  if (builder) {
+  if (!builder) return model.restHtml;
+
+  const html = builder();
+  if (rootModels.has(model)) {
     restBuilders.delete(model);
-    model.restHtml = builder();
+    model.restHtml = html;
+    return html;
   }
-  return model.restHtml;
+
+  // Only retain restHtml on cached parameterized queries when it fits our memory budget;
+  // huge dynamic queries (e.g. broad Search `?id=e`) are returned without pinning megabytes in heap.
+  if (html.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES) {
+    restBuilders.delete(model);
+    model.restHtml = html;
+    cachedQueryRestBytes += html.length;
+    evictQueryCacheIfNeeded();
+  }
+  return html;
 }
 
 const CARD_FEATURES_RE = new RegExp(`<div class="doc-card"[^>]* ${FEATURES_STYLE_RE_SRC}`, 'g');
@@ -92,9 +136,7 @@ function estimateRest(rest: string): { features: string; extraPx: number } {
   return { features: sum.join(','), extraPx };
 }
 
-// Cache is bound to the docs object identity, so a meta reload invalidates everything automatically.
-let cacheDocs: MetaDocsData | null = null;
-const modelCache = new Map<string, SplitDocModel>();
+// Keep root section models (at most 8) isolated from parameterized query LRU cache.
 
 function matchInheritedTags(tagList: MetaTagObject[], cleanId: string): MetaTagObject[] | null {
   if (!cleanId.includes('.')) return null;
@@ -327,17 +369,24 @@ function splitContent(html: string): { head: string; rest: string } {
   };
 }
 
-export async function getDocModel(kind: DocKind, id: string | null): Promise<SplitDocModel> {
+export async function getDocModel(kind: DocKind, rawId: string | null): Promise<SplitDocModel> {
   const docs = await getMetaDocs();
   if (docs !== cacheDocs) {
-    modelCache.clear();
+    rootModelCache.clear();
+    queryModelCache.clear();
+    cachedQueryRestBytes = 0;
     cacheDocs = docs;
   }
+  const id = normalizeDocId(rawId);
+  const isRoot = id === null;
   const key = `${kind}|${id ?? ''}`;
-  const hit = modelCache.get(key);
+  const targetCache = isRoot ? rootModelCache : queryModelCache;
+  const hit = targetCache.get(key);
   if (hit) {
-    modelCache.delete(key);
-    modelCache.set(key, hit);
+    if (!isRoot) {
+      queryModelCache.delete(key);
+      queryModelCache.set(key, hit);
+    }
     return hit;
   }
 
@@ -397,21 +446,28 @@ export async function getDocModel(kind: DocKind, id: string | null): Promise<Spl
     };
   }
 
-  modelCache.set(key, result);
-  if (modelCache.size > MAX_CACHE_ENTRIES) {
-    const oldest = modelCache.keys().next().value;
-    if (oldest !== undefined) modelCache.delete(oldest);
+  if (isRoot) {
+    rootModels.add(result);
+    rootModelCache.set(key, result);
+  } else if (result.restHtml.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES) {
+    if (result.restHtml) {
+      cachedQueryRestBytes += result.restHtml.length;
+    }
+    queryModelCache.set(key, result);
+    evictQueryCacheIfNeeded();
   }
   return result;
 }
 
 export function restUrlFor(kind: DocKind, id: string | null, version: string): string {
   const params = new URLSearchParams({ kind, v: version, f: REST_FORMAT });
-  if (id) params.set('id', id);
+  const normalized = normalizeDocId(id);
+  if (normalized) params.set('id', normalized);
   return `/api/doc-rest?${params.toString()}`;
 }
 
-export const loadDocPage = cache(async (kind: DocKind, id: string | null) => {
+export const loadDocPage = cache(async (kind: DocKind, rawId: string | null) => {
+  const id = normalizeDocId(rawId);
   const [model, docs] = await Promise.all([getDocModel(kind, id), getMetaDocs()]);
   const version = metaVersionFor(docs);
   const restUrl = model.hasRest ? restUrlFor(kind, id, version) : null;
@@ -454,11 +510,12 @@ function makeRichMeta(title: string, description: string, canonicalPath: string 
 
 export async function buildDocPageMetadata(
   kind: DocKind,
-  id: string | null,
+  rawId: string | null,
   sectionLabel: string
 ): Promise<Metadata> {
   const docs = await getMetaDocs();
-  const clean = id ? id.trim().toLowerCase() : '';
+  const id = normalizeDocId(rawId);
+  const clean = id ? id.toLowerCase() : '';
 
   if (!clean) {
     const countMap: Record<DocKind, number> = {

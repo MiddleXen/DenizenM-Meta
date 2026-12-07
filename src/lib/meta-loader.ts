@@ -388,6 +388,40 @@ function getCorrectURL(webSource: string, file: string, line: number): string {
   return `Web source ${webSource} file ${file} line ${line}`;
 }
 
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024; // 50 MiB per upstream source zip
+const MAX_JAVA_ENTRY_BYTES = 5 * 1024 * 1024; // 5 MiB per extracted .java file
+const MAX_TOTAL_EXTRACTED_BYTES = 150 * 1024 * 1024; // 150 MiB total extracted per archive
+
+async function readBoundedResponseBuffer(res: Response, maxBytes: number): Promise<Buffer> {
+  const contentLength = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Response exceeds maximum allowed size (${maxBytes} bytes)`);
+  }
+  if (!res.body) {
+    return Buffer.alloc(0);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response stream exceeded maximum allowed size (${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export async function downloadFile(url: string, destPath: string, forceDownload = false): Promise<Buffer> {
   const dir = path.dirname(destPath);
   if (!fs.existsSync(dir)) {
@@ -406,6 +440,7 @@ export async function downloadFile(url: string, destPath: string, forceDownload 
       'User-Agent': 'DenizenMetaScanner/1.0',
       'Cache-Control': 'no-cache',
     },
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
   });
   if (!res.ok) {
     if (fs.existsSync(destPath)) {
@@ -414,9 +449,10 @@ export async function downloadFile(url: string, destPath: string, forceDownload 
     }
     throw new Error(`Failed to download ${url}: ${res.status} ${res.statusText}`);
   }
-  const arrayBuf = await res.arrayBuffer();
-  const buf = Buffer.from(arrayBuf);
-  fs.writeFileSync(destPath, buf);
+  const buf = await readBoundedResponseBuffer(res, MAX_ARCHIVE_BYTES);
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, buf);
+  fs.renameSync(tmpPath, destPath);
   return buf;
 }
 
@@ -428,10 +464,24 @@ export function parseRawMetaBlocks(
   const zip = new AdmZip(zipBuffer);
   const entries = zip.getEntries();
   const results: Array<{ type: string; url: string; pairs: Array<[string, string]> }> = [];
+  let totalExtractedBytes = 0;
 
   for (const entry of entries) {
     if (!entry.entryName.endsWith('.java')) continue;
-    const content = entry.getData().toString('utf8');
+    if (entry.header.size > MAX_JAVA_ENTRY_BYTES) {
+      console.warn(`Skipping oversized archive entry (${entry.entryName}: ${entry.header.size} bytes)`);
+      continue;
+    }
+    const rawData = entry.getData();
+    if (rawData.byteLength > MAX_JAVA_ENTRY_BYTES) {
+      console.warn(`Skipping oversized decompressed entry (${entry.entryName}: ${rawData.byteLength} bytes)`);
+      continue;
+    }
+    totalExtractedBytes += rawData.byteLength;
+    if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+      throw new Error(`Archive ${sourceUrl} exceeded maximum extracted size budget`);
+    }
+    const content = rawData.toString('utf8');
     visitJavaFile?.(content);
     const lines = content.split('\n');
 
@@ -684,7 +734,8 @@ export function getMatchQuality(helpers: SearchableHelpers, query: string, preco
   if (score > 0) return score;
 
   // Multi-word token search (e.g. "item containers" matches "item script containers")
-  const words = precomputedWords ?? q.split(/\s+/).filter(Boolean);
+  const rawWords = precomputedWords ?? q.split(/\s+/).filter(Boolean);
+  const words = rawWords.length > 16 ? rawWords.slice(0, 16) : rawWords;
   if (words.length > 1) {
     // Helpers are already lowercased by cleanList at build time.
     score = listHasAllWordsInOne(helpers.perfectMatches, words, 9);

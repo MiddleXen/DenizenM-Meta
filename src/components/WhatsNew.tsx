@@ -469,18 +469,24 @@ function CommitList({ commits, compact }: { commits: CommitInfo[]; compact?: boo
   if (commits.length === 0) return <p className="text-[11px] text-[var(--text-muted)] mt-1">No commit details available.</p>;
   return (
     <ul className={`${compact ? 'mt-1 ml-1' : 'mt-1.5'} space-y-1`}>
-      {commits.map((c) => (
+      {commits.map((c) => {
+        const safeUrl = /^https:\/\/github\.com\//i.test(c.url) ? c.url : undefined;
+        return (
         <li key={c.sha} className="flex items-start gap-2 text-[12px] leading-snug">
           <GitCommitHorizontal className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-[var(--text-muted)]" />
           <div className="min-w-0">
-            <a
-              href={c.url}
-              target="_blank"
-              rel="noreferrer"
-              className="text-[var(--text-page)] hover:text-[var(--accent-primary)] break-words"
-            >
-              {c.title || shortSha(c.sha)}
-            </a>
+            {safeUrl ? (
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--text-page)] hover:text-[var(--accent-primary)] break-words"
+              >
+                {c.title || shortSha(c.sha)}
+              </a>
+            ) : (
+              <span className="text-[var(--text-page)] break-words">{c.title || shortSha(c.sha)}</span>
+            )}
             <div className="text-[10.5px] text-[var(--text-muted)]">
               <span className="font-mono">{shortSha(c.sha)}</span>
               {c.author && ` · ${c.author}`}
@@ -493,7 +499,8 @@ function CommitList({ commits, compact }: { commits: CommitInfo[]; compact?: boo
             </div>
           </div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
