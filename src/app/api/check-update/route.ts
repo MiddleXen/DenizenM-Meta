@@ -332,9 +332,6 @@ export async function GET(req: NextRequest) {
         // Normal in standalone / dev contexts
       }
 
-      const hookCfg = getConfiguredVercelDeployHook();
-      const vercelDeploy = hookCfg.configured ? await triggerVercelDeployHook(state) : null;
-
       const updatedSources = checked.map((s) => {
         const afterSha = s.url && updatedDocs.sourceCommits ? ownGet(updatedDocs.sourceCommits, s.url) ?? null : null;
         return {
@@ -350,9 +347,26 @@ export async function GET(req: NextRequest) {
       });
       const allSynced = updatedSources.every((s) => s.synced);
 
+      const hookCfg = getConfiguredVercelDeployHook();
+      const syncedState = buildSourceStateKey(
+        updatedSources.map((s) => ({ repo: s.repo, sha: s.deployed }))
+      );
+      const vercelDeploy = hookCfg.configured
+        ? allSynced
+          ? await triggerVercelDeployHook(syncedState)
+          : {
+              ok: true,
+              configured: true,
+              triggered: false,
+              skippedReason: 'archive-lagging' as const,
+            }
+        : null;
+
       const vercelNote = vercelDeploy
         ? vercelDeploy.triggered
           ? ' Vercel redeploy triggered.'
+          : vercelDeploy.skippedReason === 'archive-lagging'
+          ? ' Waiting for upstream archive CDN to catch up before triggering Vercel redeploy.'
           : vercelDeploy.skippedReason === 'any-deploy-cooldown'
           ? ' Vercel redeploy queued for next poll (cooldown).'
           : vercelDeploy.skippedReason === 'same-state-cooldown'

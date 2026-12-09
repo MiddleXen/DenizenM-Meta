@@ -300,11 +300,11 @@
 
 :root:not(.dark) .syntax_command { color: #7c3aed; font-weight: 600; font-style: normal; }
 :root:not(.dark) .syntax_required { color: #4f46e5; font-weight: 700; font-style: normal; }
-:root:not(.dark) .syntax_optional { color: #0284c7; font-weight: 400; font-style: normal; }
-:root:not(.dark) .syntax_default { color: #059669; font-weight: 500; font-style: italic; }
+:root:not(.dark) .syntax_optional { color: #0369a1; font-weight: 400; font-style: normal; }
+:root:not(.dark) .syntax_default { color: #047857; font-weight: 500; font-style: italic; }
 :root:not(.dark) .syntax_fillable { color: #475569; font-weight: 400; font-style: normal; }
 :root:not(.dark) .syntax_list { color: #131522; font-weight: 400; font-style: normal; }
-:root:not(.dark) .syntax_colon { color: #0284c7; font-weight: 700; font-style: normal; }
+:root:not(.dark) .syntax_colon { color: #0369a1; font-weight: 700; font-style: normal; }
 
 /* Unified Entry Titles Across All 4 Themes */
 .doc_name {
@@ -755,6 +755,26 @@ table td :not(pre) > code {
   line-height: 1.85;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+
+/* Command Syntax & Event Lines: unified block-friendly box so multi-line syntaxes never split into colliding inline pills */
+table td > code.syntax-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.32rem 0.65rem;
+  border-radius: 7px;
+  font-size: 0.85em;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  box-decoration-break: slice;
+  -webkit-box-decoration-break: slice;
+}
+
+table td > code.syntax-event-line {
+  padding: 0.2rem 0.52rem;
+  margin: 0.14rem 0;
+  line-height: 1.55;
 }
 
 /* ============================================================

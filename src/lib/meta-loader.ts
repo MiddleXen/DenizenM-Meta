@@ -135,60 +135,70 @@ function addHtmlEndParts(obj: BaseMetaObject): string {
 }
 
 export function generateEventExplainer(line: string): string {
-  const parts = line.split(' ');
+  const trimmed = (line || '').trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split(' ');
   let sb = '';
-  let spans = 0;
+  let optDepth = 0;
 
-  for (const parta of parts) {
-    let part = parta;
+  for (const rawPart of parts) {
+    if (!rawPart) continue;
     if (sb.length > 0) sb += ' ';
-    while (part.startsWith('(')) {
-      sb += '<span title="Optional input: you can exclude this part if you don\'t need it." class="syntax_optional">(';
-      spans++;
-      part = part.slice(1);
-    }
-    const isFillIn = part.startsWith('<');
-    if (isFillIn) {
-      sb += '<span title="Fill-in spot: supply a value of the correct type" class="syntax_fillable">&lt;';
-      spans++;
-      part = part.slice(1);
-    }
-    let afterPart = '';
-    while (part.endsWith(')') && spans > 0) {
-      afterPart += ')</span>';
-      spans--;
-      part = part.slice(0, -1);
-    }
-    let possessiveSuffix = '';
-    if (part.endsWith("'s")) {
-      possessiveSuffix = "'s";
-      part = part.slice(0, -2);
-    }
-    if (part.endsWith('>') && spans > 0) {
-      afterPart = '&gt;</span>' + possessiveSuffix + afterPart;
-      spans--;
-      part = part.slice(0, -1);
-    } else if (possessiveSuffix) {
-      part += possessiveSuffix;
-    }
-    part = escapeForHTML(part);
-    if (part.includes('|')) {
-      sb += `<span title="List of options: pick one" class="syntax_list">${part}</span>`;
-    } else if (isFillIn) {
-      if (part.includes("'")) {
-        sb += `<abbr title="Fill-in spot for event-specific data" class="syntax_fillable">${part.replace(/'/g, '')}</abbr>`;
-      } else {
-        sb += `<abbr title="Fill-in spot: refer to event documentation" class="syntax_fillable">${part}</abbr>`;
+
+    let j = 0;
+    while (j < rawPart.length) {
+      const ch = rawPart[j];
+      if (ch === '(') {
+        sb += '<span title="Optional input: you can exclude this part if you don\'t need it." class="syntax_optional">(';
+        optDepth++;
+        j++;
+        continue;
       }
-    } else {
-      sb += part;
+      if (ch === ')') {
+        if (optDepth > 0) {
+          sb += ')</span>';
+          optDepth--;
+        } else {
+          sb += ')';
+        }
+        j++;
+        continue;
+      }
+      if (ch === '<') {
+        const closeIdx = rawPart.indexOf('>', j + 1);
+        if (closeIdx !== -1) {
+          const innerRaw = rawPart.slice(j + 1, closeIdx);
+          const hasQuotes = innerRaw.includes("'");
+          const innerEsc = escapeForHTML(hasQuotes ? innerRaw.replace(/'/g, '') : innerRaw);
+          const abbrTitle = hasQuotes
+            ? 'Fill-in spot for event-specific data'
+            : 'Fill-in spot: refer to event documentation';
+          sb += `<span title="Fill-in spot: supply a value of the correct type" class="syntax_fillable">&lt;<abbr title="${abbrTitle}" class="syntax_fillable">${innerEsc}</abbr>&gt;</span>`;
+          j = closeIdx + 1;
+          continue;
+        }
+        sb += '&lt;';
+        j++;
+        continue;
+      }
+      let end = j + 1;
+      while (end < rawPart.length && rawPart[end] !== '(' && rawPart[end] !== ')' && rawPart[end] !== '<') {
+        end++;
+      }
+      const chunk = escapeForHTML(rawPart.slice(j, end));
+      if (chunk.includes('|')) {
+        sb += `<span title="List of options: pick one" class="syntax_list">${chunk}</span>`;
+      } else {
+        sb += chunk;
+      }
+      j = end;
     }
-    sb += afterPart;
   }
-  for (let i = 0; i < spans; i++) {
+  while (optDepth > 0) {
     sb += '</span>';
+    optDepth--;
   }
-  return `<code><span class="syntax_command">${sb}</span></code>`;
+  return `<code class="syntax-code syntax-event-line"><span class="syntax_command">${sb}</span></code>`;
 }
 
 export function generateEventSample(line: string, extraData: ExtraDataSets, rng: () => number = Math.random): string {

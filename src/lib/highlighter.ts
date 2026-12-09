@@ -143,7 +143,10 @@ export function colorLine(line: string, lastKey: string): string {
     let workingTrimmed = appendColon ? trimmed.slice(0, -1) : trimmed;
     const afterDash = workingTrimmed.slice(1);
     if (afterDash.length !== 0) {
-      const commandEnd = afterDash.indexOf(' ', 1);
+      const spaceIdx = afterDash.indexOf(' ', 1);
+      const nlIdx = afterDash.indexOf('\n', 1);
+      const commandEnd =
+        spaceIdx === -1 ? nlIdx : nlIdx === -1 ? spaceIdx : Math.min(spaceIdx, nlIdx);
       const commandText = commandEnd === -1 ? afterDash : afterDash.slice(0, commandEnd);
       if (!afterDash.startsWith(' ')) {
         result += `<span class="script_bad_space">${commandText}</span>`;
@@ -205,7 +208,7 @@ function hasClosingTagEnd(
       if (canQuote && initialQuoted && c === initialQuoteMode) {
         return false;
       }
-      if (c === ' ') {
+      if (c === ' ' || c === '\n') {
         return false;
       }
     }
@@ -251,7 +254,7 @@ export function colorTag(tag: string): string {
         lastColor = i + 1;
         defaultColor = i === 0 ? 'def_name' : 'tag_param';
       }
-    } else if (c === ']' && inTagCounter === 0) {
+    } else if (c === ']' && inTagCounter === 0 && inTagParamCounter > 0) {
       inTagParamCounter--;
       if (inTagParamCounter === 0) {
         output += `<span class="script_${defaultColor}">${tag.slice(lastColor, i)}</span><span class="script_tag_param_bracket">]</span>`;
@@ -329,17 +332,21 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
         output += `<span class="script_${defaultColor}">def.</span><span class="script_def_name">${arg.slice(lastColor + 'def.'.length, i)}</span>`;
         lastColor = i;
       }
-    } else if (c === ' ' && !quoted && canQuote && inTagCounter === 0) {
-      output += `<span class="script_${defaultColor}">${arg.slice(lastColor, i)}</span> `;
+    } else if ((c === ' ' || c === '\n') && !quoted && canQuote && inTagCounter === 0) {
+      output += `<span class="script_${defaultColor}">${arg.slice(lastColor, i)}</span>${c}`;
       lastColor = i + 1;
       if (!quoted) {
         inTagCounter = 0;
         defaultColor = referenceDefault;
-        spaces++;
+        if (arg.slice(i + 1).length > 0 && arg[i + 1] !== ' ' && arg[i + 1] !== '\n') {
+          spaces++;
+        }
       }
-      const nextSpace = arg.indexOf(' ', i + 1);
+      const nextSp = arg.indexOf(' ', i + 1);
+      const nextNl = arg.indexOf('\n', i + 1);
+      const nextSpace = nextSp === -1 ? nextNl : nextNl === -1 ? nextSp : Math.min(nextSp, nextNl);
       const nextArg = nextSpace === -1 ? arg.slice(i + 1) : arg.slice(i + 1, nextSpace);
-      if (!quoted && canQuote) {
+      if (!quoted && canQuote && nextArg.length > 0) {
         if (IfOperators.has(nextArg) && IfCommandLabels.has(contextualLabel)) {
           output += `<span class="script_colon">${arg.slice(i + 1, i + 1 + nextArg.length)}</span>`;
           i += nextArg.length;
@@ -357,14 +364,18 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
           if (colonIndex === -1) colonIndex = nextArg.length;
           const tagMark = nextArg.indexOf(CHAR_TAG_START);
           if (tagMark === -1 || tagMark > colonIndex) {
-            output += `<span class="script_def_name">${arg.slice(i + 1, i + 1 + colonIndex)}</span>`;
+            const defSlice = arg.slice(i + 1, i + 1 + colonIndex);
+            output += `<span class="script_def_name">${defSlice}</span>`;
             i += colonIndex;
             lastColor = i + 1;
-            const argStart = nextArg[0];
+            const argStart = defSlice[0];
             if (!quoted && canQuote && (argStart === '"' || argStart === "'")) {
-              quoted = true;
-              defaultColor = argStart === '"' ? 'quote_double' : 'quote_single';
-              quoteMode = argStart;
+              const quoteClosedInSlice = defSlice.length > 1 && defSlice.indexOf(argStart, 1) !== -1;
+              if (!quoteClosedInSlice) {
+                quoted = true;
+                defaultColor = argStart === '"' ? 'quote_double' : 'quote_single';
+                quoteMode = argStart;
+              }
             }
           }
         }
@@ -402,7 +413,7 @@ export function htmlizeSyntax(syntax: string): string {
 
   let output = `<span class="syntax_command">${escapeForHTML(cmd)}</span>`;
   if (!rest) {
-    return `<code>${output}</code>`;
+    return `<code class="syntax-code">${output}</code>`;
   }
   output += ' ';
 
@@ -476,7 +487,7 @@ export function htmlizeSyntax(syntax: string): string {
     output += '</span>';
   }
 
-  return `<code>${output}</code>`;
+  return `<code class="syntax-code">${output}</code>`;
 }
 
 export function parseLinksHelper(content: string): string {

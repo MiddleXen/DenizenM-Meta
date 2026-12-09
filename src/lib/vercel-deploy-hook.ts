@@ -14,21 +14,26 @@ interface PersistedHookState {
   lastDeployAt: number;
   lastDeployedState: string | null;
   pendingState: string | null;
+  pendingForce?: boolean;
 }
 
 export interface VercelDeployHookResult {
   ok: boolean;
   configured: boolean;
   triggered: boolean;
-  skippedReason?: 'same-state-cooldown' | 'any-deploy-cooldown' | 'in-flight';
+  skippedReason?: 'same-state-cooldown' | 'any-deploy-cooldown' | 'in-flight' | 'archive-lagging';
   error?: string;
 }
 
 let stateLoaded = false;
+let stateLoadPromise: Promise<void> | null = null;
 let lastDeployAt = 0;
 let lastDeployedState: string | null = null;
 let pendingState: string | null = null;
+let pendingForce = false;
+let pendingSeq = 0;
 let inFlightHookPromise: Promise<VercelDeployHookResult> | null = null;
+let inFlightStateKey: string | null = null;
 const deployedStates = new Map<string, number>();
 
 export function isValidHttpsUrl(raw: string): boolean {
@@ -58,25 +63,32 @@ async function ensurePersistedStateLoaded(): Promise<void> {
     stateLoaded = true;
     return;
   }
-  stateLoaded = true;
-  try {
-    const raw = await fsp.readFile(HOOK_STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<PersistedHookState>;
-    if (typeof parsed.lastDeployAt === 'number' && Number.isFinite(parsed.lastDeployAt) && parsed.lastDeployAt > 0) {
-      lastDeployAt = parsed.lastDeployAt;
-    }
-    if (typeof parsed.lastDeployedState === 'string' && parsed.lastDeployedState) {
-      lastDeployedState = parsed.lastDeployedState;
-      if (lastDeployAt > 0 && Date.now() - lastDeployAt <= SAME_STATE_COOLDOWN_MS) {
-        deployedStates.set(lastDeployedState, lastDeployAt);
+  if (!stateLoadPromise) {
+    stateLoadPromise = (async () => {
+      try {
+        const raw = await fsp.readFile(HOOK_STATE_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<PersistedHookState>;
+        if (typeof parsed.lastDeployAt === 'number' && Number.isFinite(parsed.lastDeployAt) && parsed.lastDeployAt > 0) {
+          lastDeployAt = parsed.lastDeployAt;
+        }
+        if (typeof parsed.lastDeployedState === 'string' && parsed.lastDeployedState) {
+          lastDeployedState = parsed.lastDeployedState;
+          if (lastDeployAt > 0 && Date.now() - lastDeployAt <= SAME_STATE_COOLDOWN_MS) {
+            deployedStates.set(lastDeployedState, lastDeployAt);
+          }
+        }
+        if (typeof parsed.pendingState === 'string' && parsed.pendingState) {
+          pendingState = parsed.pendingState;
+          pendingForce = Boolean(parsed.pendingForce);
+        }
+      } catch {
+        // Missing or unreadable state file on first run is expected.
+      } finally {
+        stateLoaded = true;
       }
-    }
-    if (typeof parsed.pendingState === 'string' && parsed.pendingState) {
-      pendingState = parsed.pendingState;
-    }
-  } catch {
-    // Missing or unreadable state file on first run is expected.
+    })();
   }
+  await stateLoadPromise;
 }
 
 async function persistState(): Promise<void> {
@@ -85,6 +97,7 @@ async function persistState(): Promise<void> {
     lastDeployAt,
     lastDeployedState,
     pendingState,
+    ...(pendingForce ? { pendingForce: true } : {}),
   };
   const tmpPath = `${HOOK_STATE_FILE}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   try {
@@ -139,7 +152,7 @@ export async function triggerVercelDeployHook(
   pruneDeployedStates(now);
 
   if (respectSame && stateKey && deployedStates.has(stateKey)) {
-    if (pendingState === stateKey) {
+    if (pendingState === stateKey && !pendingForce) {
       pendingState = null;
       await persistState();
     }
@@ -147,18 +160,28 @@ export async function triggerVercelDeployHook(
   }
 
   if (respectAny && lastDeployAt > 0 && now - lastDeployAt < ANY_DEPLOY_COOLDOWN_MS) {
-    if (!process.env.VERCEL && stateKey && !deployedStates.has(stateKey)) {
+    if (!process.env.VERCEL && stateKey && (!respectSame || !deployedStates.has(stateKey))) {
       pendingState = stateKey;
+      if (!respectSame) pendingForce = true;
+      pendingSeq++;
       await persistState();
     }
     return { ok: true, configured: true, triggered: false, skippedReason: 'any-deploy-cooldown' };
   }
 
   if (inFlightHookPromise) {
+    if (!process.env.VERCEL && stateKey && (stateKey !== inFlightStateKey || !respectSame)) {
+      pendingState = stateKey;
+      if (!respectSame) pendingForce = true;
+      pendingSeq++;
+      await persistState();
+    }
     return { ok: true, configured: true, triggered: false, skippedReason: 'in-flight' };
   }
 
   const hookUrl = hook.url;
+  const seqAtStart = pendingSeq;
+  inFlightStateKey = stateKey;
   const task = (async (): Promise<VercelDeployHookResult> => {
     try {
       const res = await fetch(hookUrl, {
@@ -176,15 +199,20 @@ export async function triggerVercelDeployHook(
         deployedStates.set(stateKey, completedAt);
         pruneDeployedStates(completedAt);
       }
-      pendingState = null;
+      if (pendingSeq === seqAtStart) {
+        pendingState = null;
+        pendingForce = false;
+      }
       await persistState();
       return { ok: true, configured: true, triggered: true };
     } catch (err) {
       // Never log the hook URL itself (it is a secret capability token).
       const safeErr = err instanceof Error ? err.message.replace(/https?:\/\/\S+/gi, '[redacted-url]') : 'unknown error';
       console.error('Vercel deploy hook error:', safeErr);
-      if (!process.env.VERCEL && stateKey) {
+      if (!process.env.VERCEL && stateKey && pendingSeq === seqAtStart) {
         pendingState = stateKey;
+        if (!respectSame) pendingForce = true;
+        pendingSeq++;
         await persistState();
       }
       return {
@@ -202,6 +230,7 @@ export async function triggerVercelDeployHook(
   } finally {
     if (inFlightHookPromise === task) {
       inFlightHookPromise = null;
+      inFlightStateKey = null;
     }
   }
 }
@@ -219,7 +248,7 @@ export async function retryPendingVercelDeploy(currentStateKey: string): Promise
   if (!pendingState) return null;
 
   return triggerVercelDeployHook(currentStateKey || pendingState, {
-    respectSameStateCooldown: true,
+    respectSameStateCooldown: !pendingForce,
     respectAnyDeployCooldown: true,
   });
 }
@@ -227,9 +256,13 @@ export async function retryPendingVercelDeploy(currentStateKey: string): Promise
 /** Test helper to reset in-memory state cleanly (not used in production paths). */
 export function _resetVercelHookStateForTests(): void {
   stateLoaded = false;
+  stateLoadPromise = null;
   lastDeployAt = 0;
   lastDeployedState = null;
   pendingState = null;
+  pendingForce = false;
+  pendingSeq = 0;
   inFlightHookPromise = null;
+  inFlightStateKey = null;
   deployedStates.clear();
 }

@@ -182,7 +182,7 @@ export async function POST(req: NextRequest) {
         const parsed = parseGitHubSourceUrl(url);
         if (parsed && sha) sourceEntries.push({ repo: parsed.repo, sha });
       }
-      const stateKey = buildSourceStateKey(sourceEntries);
+      const stateKey = buildSourceStateKey(sourceEntries) || updatedDocs.lastReload || 'manual';
       vercelDeploy = await triggerVercelDeployHook(stateKey, {
         respectSameStateCooldown: false,
         respectAnyDeployCooldown: true,

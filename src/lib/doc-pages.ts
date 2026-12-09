@@ -46,7 +46,7 @@ export function normalizeDocId(id: string | null | undefined): string | null {
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
  */
-export const REST_FORMAT = '14';
+export const REST_FORMAT = '15';
 
 export function metaVersionFor(docs: MetaDocsData): string {
   return String(docs.lastReload || '0').replace(/\W/g, '');
