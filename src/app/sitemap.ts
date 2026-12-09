@@ -20,7 +20,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   const base = siteUrl();
-  const lastModified = new Date(docs.lastReload || Date.now());
+  const parsedReload = docs.lastReload ? Date.parse(docs.lastReload) : NaN;
+  const lastModified = Number.isFinite(parsedReload) && parsedReload > 0 ? new Date(parsedReload) : new Date();
 
   const entries: MetadataRoute.Sitemap = [
     { url: `${base}/`, lastModified, changeFrequency: 'daily', priority: 1 },

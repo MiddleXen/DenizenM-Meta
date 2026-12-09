@@ -141,7 +141,7 @@ export function generateEventExplainer(line: string): string {
 
   for (const parta of parts) {
     let part = parta;
-    sb += ' ';
+    if (sb.length > 0) sb += ' ';
     while (part.startsWith('(')) {
       sb += '<span title="Optional input: you can exclude this part if you don\'t need it." class="syntax_optional">(';
       spans++;

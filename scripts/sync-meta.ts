@@ -6,7 +6,7 @@ import { buildChangelog, buildMetaIndex, loadPreviousState } from '../src/lib/ch
 
 async function main() {
   console.log('Fetching and building Denizen Meta docs...');
-  const docs = await loadAllMetaDocs(DEFAULT_SOURCES, true);
+  const docs = await loadAllMetaDocs(DEFAULT_SOURCES, true, { failOnPartialError: true });
   console.log(`Loaded:
   - ${Object.keys(docs.commands).length} Commands
   - ${Object.keys(docs.tags).length} Tags

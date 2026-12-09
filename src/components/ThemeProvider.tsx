@@ -85,7 +85,7 @@ export function ThemeProvider({
   }, [applyTheme, initialTheme]);
 
   const toggleTheme = useCallback(() => {
-    const nextTheme: Theme = theme === 'dark' ? 'light' : 'dark';
+    const nextTheme: Theme = theme === 'light' ? 'black' : 'light';
     applyTheme(nextTheme);
   }, [theme, applyTheme]);
 

@@ -148,7 +148,7 @@ export function colorLine(line: string, lastKey: string): string {
       if (!afterDash.startsWith(' ')) {
         result += `<span class="script_bad_space">${commandText}</span>`;
         if (commandEnd !== -1) {
-          result += colorArgument(afterDash.slice(commandEnd), false, 'cmd:' + commandText.trim());
+          result += colorArgument(afterDash.slice(commandEnd), false, 'cmd:' + commandText.trim().replace(/^~/, '').toLowerCase());
         }
       } else {
         if (commandText.includes("'") || commandText.includes('"') || commandText.includes('[')) {
@@ -156,7 +156,7 @@ export function colorLine(line: string, lastKey: string): string {
         } else {
           result += `<span class="script_command">${commandText}</span>`;
           if (commandEnd > 0) {
-            result += colorArgument(afterDash.slice(commandEnd), true, 'cmd:' + commandText.trim());
+            result += colorArgument(afterDash.slice(commandEnd), true, 'cmd:' + commandText.trim().replace(/^~/, '').toLowerCase());
           }
         }
       }
@@ -180,29 +180,41 @@ export function colorLine(line: string, lastKey: string): string {
   return `<span class="script_bad_space">${line}</span>`;
 }
 
-export function checkIfHasTagEnd(arg: string, initialQuoted: boolean, initialQuoteMode: string, canQuote: boolean): boolean {
+function hasClosingTagEnd(
+  arg: string,
+  startIndex: number,
+  initialQuoted: boolean,
+  initialQuoteMode: string,
+  canQuote: boolean
+): boolean {
   let paramCount = 0;
-  let quoted = initialQuoted;
-  let quoteMode = initialQuoteMode;
+  let tagDepth = 0;
 
-  for (let i = 0; i < arg.length; i++) {
+  for (let i = startIndex; i < arg.length; i++) {
     const c = arg[i];
-    if (canQuote && (c === '"' || c === "'")) {
-      if (quoted && c === quoteMode) {
-        quoted = false;
-      } else if (!quoted) {
-        quoted = true;
-        quoteMode = c;
-      }
+    if (c === CHAR_TAG_START) {
+      tagDepth++;
+    } else if (c === CHAR_TAG_END) {
+      if (tagDepth <= 1) return true;
+      tagDepth--;
     } else if (c === '[') {
       paramCount++;
     } else if (c === ']' && paramCount > 0) {
       paramCount--;
-    } else if (c === CHAR_TAG_END) {
-      return true;
+    } else if (paramCount === 0) {
+      if (canQuote && initialQuoted && c === initialQuoteMode) {
+        return false;
+      }
+      if (c === ' ') {
+        return false;
+      }
     }
   }
   return false;
+}
+
+export function checkIfHasTagEnd(arg: string, initialQuoted: boolean, initialQuoteMode: string, canQuote: boolean): boolean {
+  return hasClosingTagEnd(arg, 0, initialQuoted, initialQuoteMode, canQuote);
 }
 
 export function colorTag(tag: string): string {
@@ -269,12 +281,11 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
   const referenceDefault = contextualLabel === 'key:definitions' ? 'def_name' : 'normal';
   let defaultColor = referenceDefault;
   let lastColor = 0;
-  let hasTagEnd = checkIfHasTagEnd(arg, false, 'x', canQuote);
   let spaces = 0;
 
   for (let i = 0; i < arg.length; i++) {
     const c = arg[i];
-    if (canQuote && (c === '"' || c === "'")) {
+    if (canQuote && inTagCounter === 0 && (c === '"' || c === "'")) {
       if (quoted && c === quoteMode) {
         output += `<span class="script_${defaultColor}">${arg.slice(lastColor, i + 1)}</span>`;
         lastColor = i + 1;
@@ -287,7 +298,12 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
         defaultColor = c === '"' ? 'quote_double' : 'quote_single';
         quoteMode = c;
       }
-    } else if (hasTagEnd && c === CHAR_TAG_START && i + 1 < arg.length && VALID_TAG_FIRST_CHAR.test(arg[i + 1])) {
+    } else if (
+      c === CHAR_TAG_START &&
+      i + 1 < arg.length &&
+      VALID_TAG_FIRST_CHAR.test(arg[i + 1]) &&
+      (inTagCounter > 0 || hasClosingTagEnd(arg, i, quoted, quoteMode, canQuote))
+    ) {
       inTagCounter++;
       if (inTagCounter === 1) {
         output += `<span class="script_${defaultColor}">${arg.slice(lastColor, i)}</span>`;
@@ -296,7 +312,7 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
         tagStart = i;
         defaultColor = 'tag';
       }
-    } else if (hasTagEnd && c === CHAR_TAG_END && inTagCounter > 0) {
+    } else if (c === CHAR_TAG_END && inTagCounter > 0) {
       inTagCounter--;
       if (inTagCounter === 0) {
         output += colorTag(arg.slice(tagStart + 1, i));
@@ -314,7 +330,6 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
         lastColor = i;
       }
     } else if (c === ' ' && !quoted && canQuote && inTagCounter === 0) {
-      hasTagEnd = checkIfHasTagEnd(arg.slice(i + 1), quoted, quoteMode, canQuote);
       output += `<span class="script_${defaultColor}">${arg.slice(lastColor, i)}</span> `;
       lastColor = i + 1;
       if (!quoted) {
@@ -363,73 +378,104 @@ export function colorArgument(arg: string, canQuote: boolean, contextualLabel: s
   return output.replace(new RegExp(CHAR_TAG_START, 'g'), '&lt;').replace(new RegExp(CHAR_TAG_END, 'g'), '&gt;');
 }
 
-export function htmlizeSyntax(syntax: string): string {
-  if (!syntax) return '';
-  const firstSpace = syntax.indexOf(' ');
-  const cmd = firstSpace === -1 ? syntax : syntax.slice(0, firstSpace);
-  const rest = firstSpace === -1 ? '' : syntax.slice(firstSpace + 1);
+const SYNTAX_OPENERS = new Map<string, { className: string; openHtml: string }>([
+  ['<', { className: 'syntax_fillable', openHtml: '&lt;' }],
+  ['{', { className: 'syntax_default', openHtml: '{' }],
+  ['[', { className: 'syntax_required', openHtml: '[' }],
+  ['(', { className: 'syntax_optional', openHtml: '(' }],
+]);
 
-  let output = `<span class="syntax_command">${escapeForHTML(cmd)}</span> `;
-  let spans = 0;
+const SYNTAX_CLOSERS = new Map<string, { open: string; closeHtml: string }>([
+  ['>', { open: '<', closeHtml: '&gt;' }],
+  ['}', { open: '{', closeHtml: '}' }],
+  [']', { open: '[', closeHtml: ']' }],
+  [')', { open: '(', closeHtml: ')' }],
+]);
+
+export function htmlizeSyntax(syntax: string): string {
+  const trimmed = (syntax || '').trim();
+  if (!trimmed) return '';
+
+  const firstSpace = trimmed.indexOf(' ');
+  const cmd = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
+  const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace + 1).trimStart();
+
+  let output = `<span class="syntax_command">${escapeForHTML(cmd)}</span>`;
+  if (!rest) {
+    return `<code>${output}</code>`;
+  }
+  output += ' ';
+
+  const stack: string[] = [];
+  let fillableDepth = 0;
 
   for (let i = 0; i < rest.length; i++) {
     const c = rest[i];
-    switch (c) {
-      case '<':
-        spans++;
-        output += '<span class="syntax_fillable">&lt;';
-        break;
-      case '>':
-        spans--;
-        output += '&gt;</span>';
-        break;
-      case '{':
-        spans++;
-        output += '<span class="syntax_default">{';
-        break;
-      case '}':
-        spans--;
-        output += '}</span>';
-        break;
-      case '[':
-        spans++;
-        output += '<span class="syntax_required">[';
-        break;
-      case ']':
-        spans--;
-        output += ']</span>';
-        break;
-      case '(':
-        spans++;
-        output += '<span class="syntax_optional">(';
-        break;
-      case ')':
-        spans--;
-        output += ')</span>';
-        break;
-      case '&':
-        output += '&amp;';
-        break;
-      case ':':
-        output += '<span class="syntax_colon">:</span>';
-        break;
-      case '.':
-      case '|':
-      case '/':
-        output += `<span class="syntax_list">${c}</span>`;
-        break;
-      default:
-        output += c;
-        break;
+
+    const opener = SYNTAX_OPENERS.get(c);
+    if (opener) {
+      stack.push(c);
+      if (c === '<') fillableDepth++;
+      output += `<span class="${opener.className}">${opener.openHtml}`;
+      continue;
+    }
+
+    const closer = SYNTAX_CLOSERS.get(c);
+    if (closer) {
+      const matchIdx = stack.lastIndexOf(closer.open);
+      if (matchIdx === -1) {
+        output += closer.closeHtml;
+      } else {
+        while (stack.length - 1 > matchIdx) {
+          const unclosed = stack.pop();
+          if (unclosed === '<') fillableDepth--;
+          output += '</span>';
+        }
+        const popped = stack.pop();
+        if (popped === '<') fillableDepth--;
+        output += `${closer.closeHtml}</span>`;
+      }
+      continue;
+    }
+
+    if (c === '&') {
+      output += '&amp;';
+    } else if (c === '"') {
+      output += '&quot;';
+    } else if (c === "'") {
+      output += '&#39;';
+    } else if (fillableDepth > 0) {
+      // Keep placeholder internals (e.g. <#.#>) uniformly highlighted as syntax_fillable.
+      output += c;
+    } else if (c === ':') {
+      output += '<span class="syntax_colon">:</span>';
+    } else if (c === '.' && rest.startsWith('...', i)) {
+      output += '<span class="syntax_list">...</span>';
+      i += 2;
+    } else if (c === '|') {
+      // Preserve logical OR `||` (e.g. if/while `(&&/|| ...)`) in its surrounding scope color;
+      // highlight single `|` and `|...` as list delimiters.
+      if (rest[i + 1] === '|') {
+        output += '||';
+        i++;
+      } else if (rest.startsWith('|...', i)) {
+        output += '<span class="syntax_list">|...</span>';
+        i += 3;
+      } else {
+        output += '<span class="syntax_list">|</span>';
+      }
+    } else if (c === '/') {
+      output += '<span class="syntax_list">/</span>';
+    } else {
+      output += c;
     }
   }
 
-  for (let i = 0; i < spans; i++) {
+  while (stack.length > 0) {
+    stack.pop();
     output += '</span>';
   }
-  if (spans < 0) {
-    return `<b>(ERROR: SPAN MISALIGN ${spans})</b>`;
-  }
+
   return `<code>${output}</code>`;
 }
 

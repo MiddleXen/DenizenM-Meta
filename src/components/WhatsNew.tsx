@@ -96,17 +96,25 @@ function RelativeTime({ iso, className }: { iso?: string; className?: string }) 
 }
 
 let changelogPromise: Promise<Changelog> | null = null;
-function loadChangelog(): Promise<Changelog> {
-  if (!changelogPromise) {
-    changelogPromise = fetch('/data/changelog.json', { cache: 'no-cache' })
+let changelogPromiseVersion = '';
+function loadChangelog(version?: string): Promise<Changelog> {
+  const cleanVer = version ? String(version).replace(/\W/g, '') : '';
+  if (!changelogPromise || changelogPromiseVersion !== cleanVer) {
+    changelogPromiseVersion = cleanVer;
+    const url = cleanVer ? `/data/changelog.json?v=${encodeURIComponent(cleanVer)}` : '/data/changelog.json';
+    const current = fetch(url, { cache: 'no-cache' })
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<Changelog>;
       })
       .catch((e) => {
-        changelogPromise = null;
+        if (changelogPromise === current) {
+          changelogPromise = null;
+          changelogPromiseVersion = '';
+        }
         throw e;
       });
+    changelogPromise = current;
   }
   return changelogPromise;
 }
@@ -153,7 +161,7 @@ export function WhatsNewProvider({ status, children }: { status: MetaStatus | nu
   return (
     <WhatsNewContext.Provider value={value}>
       {children}
-      {isOpen && <WhatsNewModal onClose={() => setIsOpen(false)} />}
+      {isOpen && <WhatsNewModal version={status?.generatedAt} onClose={() => setIsOpen(false)} />}
     </WhatsNewContext.Provider>
   );
 }
@@ -222,7 +230,7 @@ export function MetaUpdatedNote() {
 
 type Tab = 'changes' | 'commits';
 
-function WhatsNewModal({ onClose }: { onClose: () => void }) {
+function WhatsNewModal({ version, onClose }: { version?: string; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>('changes');
   const [data, setData] = useState<Changelog | null>(null);
   const [error, setError] = useState(false);
@@ -230,13 +238,14 @@ function WhatsNewModal({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let alive = true;
-    loadChangelog()
+    setError(false);
+    loadChangelog(version)
       .then((d) => alive && setData(d))
       .catch(() => alive && setError(true));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [version]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

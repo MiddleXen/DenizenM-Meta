@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getLastReloadAt, isReloadInFlight, reloadMetaDocs } from '@/lib/meta-store';
+import { parseGitHubSourceUrl } from '@/lib/changelog';
+import {
+  buildSourceStateKey,
+  getConfiguredVercelDeployHook,
+  triggerVercelDeployHook,
+} from '@/lib/vercel-deploy-hook';
 import { revalidatePath } from 'next/cache';
 
 export const dynamic = 'force-dynamic';
@@ -20,14 +26,6 @@ export const dynamic = 'force-dynamic';
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024; // 1 MiB cap for GitHub webhook HMAC verification
 const RELOAD_COOLDOWN_MS = 15_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
-
-function isValidHttpsUrl(raw: string): boolean {
-  try {
-    return new URL(raw).protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 function safeEqual(a: string, b: string): boolean {
   // Compare SHA-256 digests so timing never leaks secret length.
@@ -120,8 +118,11 @@ export async function POST(req: NextRequest) {
   }
 
   if (isVercel()) {
-    const hook = process.env.VERCEL_DEPLOY_HOOK;
-    if (!hook || !isValidHttpsUrl(hook)) {
+    const hookResult = await triggerVercelDeployHook('', {
+      respectSameStateCooldown: false,
+      respectAnyDeployCooldown: false,
+    });
+    if (!hookResult.configured || (!hookResult.ok && hookResult.error?.includes('HTTPS'))) {
       return NextResponse.json(
         {
           success: false,
@@ -130,25 +131,21 @@ export async function POST(req: NextRequest) {
         { status: 501, headers: NO_STORE_HEADERS }
       );
     }
-    try {
-      const res = await fetch(hook, { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`Deploy hook answered ${res.status}`);
-      return NextResponse.json(
-        {
-          success: true,
-          mode: 'redeploy',
-          message: 'Redeploy triggered; the new meta goes live when the build finishes (usually 1-3 minutes).',
-          timestamp: new Date().toISOString(),
-        },
-        { headers: NO_STORE_HEADERS }
-      );
-    } catch (err: unknown) {
-      console.error('Webhook redeploy error:', err);
+    if (!hookResult.ok) {
       return NextResponse.json(
         { success: false, error: 'Failed to trigger the Vercel deploy hook.' },
         { status: 502, headers: NO_STORE_HEADERS }
       );
     }
+    return NextResponse.json(
+      {
+        success: true,
+        mode: 'redeploy',
+        message: 'Redeploy triggered; the new meta goes live when the build finishes (usually 1-3 minutes).',
+        timestamp: new Date().toISOString(),
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const now = Date.now();
@@ -177,6 +174,21 @@ export async function POST(req: NextRequest) {
       // Normal in standalone / dev contexts
     }
 
+    const hookCfg = getConfiguredVercelDeployHook();
+    let vercelDeploy = null;
+    if (hookCfg.configured) {
+      const sourceEntries: Array<{ repo: string; sha: string }> = [];
+      for (const [url, sha] of Object.entries(updatedDocs.sourceCommits || {})) {
+        const parsed = parseGitHubSourceUrl(url);
+        if (parsed && sha) sourceEntries.push({ repo: parsed.repo, sha });
+      }
+      const stateKey = buildSourceStateKey(sourceEntries);
+      vercelDeploy = await triggerVercelDeployHook(stateKey, {
+        respectSameStateCooldown: false,
+        respectAnyDeployCooldown: true,
+      });
+    }
+
     return NextResponse.json(
       {
         success: true,
@@ -184,6 +196,8 @@ export async function POST(req: NextRequest) {
         message: 'Denizen meta documentation reloaded and revalidated successfully.',
         timestamp: new Date().toISOString(),
         totalEntries: updatedDocs.allObjects.length,
+        vercelDeployTriggered: Boolean(vercelDeploy?.triggered),
+        ...(vercelDeploy ? { vercelDeploy } : {}),
         counts: {
           commands: Object.keys(updatedDocs.commands).length,
           tags: Object.keys(updatedDocs.tags).length,
