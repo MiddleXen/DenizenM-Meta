@@ -731,9 +731,19 @@ interface SearchIndex {
   all: string;
 }
 
-const searchIndexCache = new WeakMap<SearchableHelpers, SearchIndex>();
+const SEARCH_INDEX_KEY = Symbol.for('denizenm.searchIndexCache');
+type GlobalWithSearchIndex = typeof globalThis & { [SEARCH_INDEX_KEY]?: WeakMap<SearchableHelpers, SearchIndex> };
+
+function getSearchIndexCache(): WeakMap<SearchableHelpers, SearchIndex> {
+  const g = globalThis as GlobalWithSearchIndex;
+  if (!g[SEARCH_INDEX_KEY]) {
+    g[SEARCH_INDEX_KEY] = new WeakMap<SearchableHelpers, SearchIndex>();
+  }
+  return g[SEARCH_INDEX_KEY]!;
+}
 
 function getSearchIndex(helpers: SearchableHelpers): SearchIndex {
+  const searchIndexCache = getSearchIndexCache();
   let idx = searchIndexCache.get(helpers);
   if (!idx) {
     const pm = helpers.perfectMatches.join('\0');

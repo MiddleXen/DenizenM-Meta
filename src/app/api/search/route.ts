@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAsyncTokens, getMetaDocs, getPluginBucket, searchAllObjects, SEARCH_QUALITY_NAMES } from '@/lib/meta-store';
-import { cleanPlainSummary } from '@/lib/doc-pages';
+import { cleanPlainSummary, getDocsLookup } from '@/lib/doc-pages';
 import { hrefForSuggestion, type SuggestionType } from '@/lib/suggestions';
 import { fixKeyboardLayout } from '@/lib/keyboard-layout';
 import { publicSiteOrigin } from '@/lib/site-url';
@@ -166,14 +166,15 @@ export async function GET(req: NextRequest) {
   if (!types) {
     pool = docs.allObjects;
   } else {
+    const lookup = getDocsLookup(docs);
     pool = [];
-    if (types.has('Command')) pool.push(...Object.values(docs.commands));
-    if (types.has('Tag')) pool.push(...Object.values(docs.tags));
-    if (types.has('Event')) pool.push(...Object.values(docs.events));
-    if (types.has('Mechanism')) pool.push(...Object.values(docs.mechanisms));
-    if (types.has('Action')) pool.push(...Object.values(docs.actions));
-    if (types.has('Language')) pool.push(...Object.values(docs.languages));
-    if (types.has('ObjectType')) pool.push(...Object.values(docs.objectTypes));
+    if (types.has('Command')) pool.push(...lookup.commands);
+    if (types.has('Tag')) pool.push(...lookup.tags);
+    if (types.has('Event')) pool.push(...lookup.events);
+    if (types.has('Mechanism')) pool.push(...lookup.mechanisms);
+    if (types.has('Action')) pool.push(...lookup.actions);
+    if (types.has('Language')) pool.push(...lookup.languages);
+    if (types.has('ObjectType')) pool.push(...lookup.objectTypes);
   }
   const matches = searchAllObjects(pool, q);
 

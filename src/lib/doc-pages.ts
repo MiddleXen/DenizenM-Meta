@@ -24,7 +24,7 @@ import {
   MetaTagObject,
 } from './types';
 
-interface DocsLookupIndex {
+export interface DocsLookupIndex {
   commands: MetaCommandObject[];
   tags: MetaTagObject[];
   events: MetaEventObject[];
@@ -38,9 +38,41 @@ interface DocsLookupIndex {
   actionByKey: Map<string, MetaActionObject>;
 }
 
-const docsLookupCache = new WeakMap<MetaDocsData, DocsLookupIndex>();
+interface DocPagesCacheState {
+  docsLookupCache: WeakMap<MetaDocsData, DocsLookupIndex>;
+  restBuilders: WeakMap<SplitDocModel, () => string>;
+  rootModels: WeakSet<SplitDocModel>;
+  queryModelKeys: WeakMap<SplitDocModel, string>;
+  cacheDocs: MetaDocsData | null;
+  rootModelCache: Map<string, SplitDocModel>;
+  queryModelCache: Map<string, SplitDocModel>;
+  cachedQueryRestBytes: number;
+}
 
-function getDocsLookup(docs: MetaDocsData): DocsLookupIndex {
+// Kept on globalThis so App Router SSR pages (`chunks/ssr/`) and `/api/doc-rest` (`chunks/`)
+// share SplitDocModel caches, lazy rest builders, and lookup indexes instead of computing every model twice.
+const DOC_PAGES_KEY = Symbol.for('denizenm.docPages');
+type GlobalWithDocPages = typeof globalThis & { [DOC_PAGES_KEY]?: DocPagesCacheState };
+
+function getDocPagesState(): DocPagesCacheState {
+  const g = globalThis as GlobalWithDocPages;
+  if (!g[DOC_PAGES_KEY]) {
+    g[DOC_PAGES_KEY] = {
+      docsLookupCache: new WeakMap<MetaDocsData, DocsLookupIndex>(),
+      restBuilders: new WeakMap<SplitDocModel, () => string>(),
+      rootModels: new WeakSet<SplitDocModel>(),
+      queryModelKeys: new WeakMap<SplitDocModel, string>(),
+      cacheDocs: null,
+      rootModelCache: new Map<string, SplitDocModel>(),
+      queryModelCache: new Map<string, SplitDocModel>(),
+      cachedQueryRestBytes: 0,
+    };
+  }
+  return g[DOC_PAGES_KEY]!;
+}
+
+export function getDocsLookup(docs: MetaDocsData): DocsLookupIndex {
+  const { docsLookupCache } = getDocPagesState();
   let idx = docsLookupCache.get(docs);
   if (idx) return idx;
 
@@ -157,24 +189,15 @@ export interface SplitDocModel extends DocViewModel {
   restEstExtraPx: number;
 }
 
-const restBuilders = new WeakMap<SplitDocModel, () => string>();
-const rootModels = new WeakSet<SplitDocModel>();
-const queryModelKeys = new WeakMap<SplitDocModel, string>();
-
-// Cache is bound to the docs object identity, so a meta reload invalidates everything automatically.
-let cacheDocs: MetaDocsData | null = null;
-const rootModelCache = new Map<string, SplitDocModel>();
-const queryModelCache = new Map<string, SplitDocModel>();
-let cachedQueryRestBytes = 0;
-
 function evictQueryCacheIfNeeded(): void {
-  while (queryModelCache.size > MAX_QUERY_CACHE_ENTRIES || cachedQueryRestBytes > MAX_QUERY_REST_BYTES) {
-    const oldestKey = queryModelCache.keys().next().value;
+  const state = getDocPagesState();
+  while (state.queryModelCache.size > MAX_QUERY_CACHE_ENTRIES || state.cachedQueryRestBytes > MAX_QUERY_REST_BYTES) {
+    const oldestKey = state.queryModelCache.keys().next().value;
     if (oldestKey === undefined) break;
-    const evicted = queryModelCache.get(oldestKey);
-    queryModelCache.delete(oldestKey);
+    const evicted = state.queryModelCache.get(oldestKey);
+    state.queryModelCache.delete(oldestKey);
     if (evicted && evicted.restHtml) {
-      cachedQueryRestBytes = Math.max(0, cachedQueryRestBytes - evicted.restHtml.length);
+      state.cachedQueryRestBytes = Math.max(0, state.cachedQueryRestBytes - evicted.restHtml.length);
     }
   }
 }
@@ -182,12 +205,13 @@ function evictQueryCacheIfNeeded(): void {
 /** Materializes `model.restHtml` lazily on first `/api/doc-rest` request so SSR never joins megabytes of off-screen HTML. */
 export function getRestHtml(model: SplitDocModel): string {
   if (model.restHtml) return model.restHtml;
-  const builder = restBuilders.get(model);
+  const state = getDocPagesState();
+  const builder = state.restBuilders.get(model);
   if (!builder) return model.restHtml;
 
   const html = builder();
-  if (rootModels.has(model)) {
-    restBuilders.delete(model);
+  if (state.rootModels.has(model)) {
+    state.restBuilders.delete(model);
     model.restHtml = html;
     return html;
   }
@@ -195,11 +219,11 @@ export function getRestHtml(model: SplitDocModel): string {
   // Only retain restHtml on cached parameterized queries when the model is still resident
   // in queryModelCache and fits our memory budget; prevents counter drift after eviction
   // and avoids pinning huge dynamic queries (e.g. broad Search `?id=e`) in heap.
-  const cacheKey = queryModelKeys.get(model);
-  if (html.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES && cacheKey !== undefined && queryModelCache.get(cacheKey) === model) {
-    restBuilders.delete(model);
+  const cacheKey = state.queryModelKeys.get(model);
+  if (html.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES && cacheKey !== undefined && state.queryModelCache.get(cacheKey) === model) {
+    state.restBuilders.delete(model);
     model.restHtml = html;
-    cachedQueryRestBytes += html.length;
+    state.cachedQueryRestBytes += html.length;
     evictQueryCacheIfNeeded();
   }
   return html;
@@ -492,21 +516,22 @@ function splitContent(html: string): { head: string; rest: string } {
 
 export async function getDocModel(kind: DocKind, rawId: string | null): Promise<SplitDocModel> {
   const docs = await getMetaDocs();
-  if (docs !== cacheDocs) {
-    rootModelCache.clear();
-    queryModelCache.clear();
-    cachedQueryRestBytes = 0;
-    cacheDocs = docs;
+  const state = getDocPagesState();
+  if (docs !== state.cacheDocs) {
+    state.rootModelCache.clear();
+    state.queryModelCache.clear();
+    state.cachedQueryRestBytes = 0;
+    state.cacheDocs = docs;
   }
   const id = normalizeDocId(rawId);
   const isRoot = id === null;
   const key = `${kind}|${id ?? ''}`;
-  const targetCache = isRoot ? rootModelCache : queryModelCache;
+  const targetCache = isRoot ? state.rootModelCache : state.queryModelCache;
   const hit = targetCache.get(key);
   if (hit) {
     if (!isRoot) {
-      queryModelCache.delete(key);
-      queryModelCache.set(key, hit);
+      state.queryModelCache.delete(key);
+      state.queryModelCache.set(key, hit);
     }
     return hit;
   }
@@ -530,7 +555,7 @@ export async function getDocModel(kind: DocKind, rawId: string | null): Promise<
       restEstFeatures: '',
       restEstExtraPx: 0,
     };
-    if (builder && !result.restHtml) restBuilders.set(result, builder);
+    if (builder && !result.restHtml) state.restBuilders.set(result, builder);
   } else if (model.preSplitHeadHtml !== undefined) {
     const builder = model.preSplitBuildRestHtml;
     const hasRest = Boolean(model.preSplitHasRest);
@@ -549,7 +574,7 @@ export async function getDocModel(kind: DocKind, rawId: string | null): Promise<
       restEstFeatures: model.preSplitRestFeatures ?? '0,0,0,0',
       restEstExtraPx: model.preSplitRestExtraPx ?? 0,
     };
-    if (builder && hasRest) restBuilders.set(result, builder);
+    if (builder && hasRest) state.restBuilders.set(result, builder);
   } else {
     const { head, rest } = splitContent(model.contentHtml);
     const restEst = estimateRest(rest);
@@ -568,14 +593,14 @@ export async function getDocModel(kind: DocKind, rawId: string | null): Promise<
   }
 
   if (isRoot) {
-    rootModels.add(result);
-    rootModelCache.set(key, result);
+    state.rootModels.add(result);
+    state.rootModelCache.set(key, result);
   } else if (result.restHtml.length <= MAX_CACHED_QUERY_REST_ITEM_BYTES) {
     if (result.restHtml) {
-      cachedQueryRestBytes += result.restHtml.length;
+      state.cachedQueryRestBytes += result.restHtml.length;
     }
-    queryModelKeys.set(result, key);
-    queryModelCache.set(key, result);
+    state.queryModelKeys.set(result, key);
+    state.queryModelCache.set(key, result);
     evictQueryCacheIfNeeded();
   }
   return result;

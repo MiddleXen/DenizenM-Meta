@@ -60,18 +60,28 @@ export function ThemeProvider({
 
   useEffect(() => {
     let resolved: Theme = initialTheme;
+    let cookieTheme: string | null = null;
     try {
       const match = document.cookie.match(/(?:^|; )cookie_theme=([^;]*)/);
-      const cookieTheme = match ? decodeURIComponent(match[1]) : null;
-      if (cookieTheme === 'dark' || cookieTheme === 'black' || cookieTheme === 'graphite' || cookieTheme === 'light') {
-        resolved = cookieTheme;
-      } else {
+      if (match) {
+        try {
+          cookieTheme = decodeURIComponent(match[1]);
+        } catch {
+          cookieTheme = match[1];
+        }
+      }
+    } catch (_) {}
+
+    if (cookieTheme === 'dark' || cookieTheme === 'black' || cookieTheme === 'graphite' || cookieTheme === 'light') {
+      resolved = cookieTheme;
+    } else {
+      try {
         const saved = localStorage.getItem('theme') as Theme | null;
         if (saved === 'dark' || saved === 'black' || saved === 'graphite' || saved === 'light') {
           resolved = saved;
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     const root = document.documentElement;
     if (root.getAttribute('data-theme') === resolved) {

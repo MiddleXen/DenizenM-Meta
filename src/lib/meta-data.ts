@@ -22,7 +22,27 @@ export interface ExtraDataSets {
   entityArray: string[];
 }
 
-let cachedExtraData: ExtraDataSets | null = null;
+interface MetaDataState {
+  cachedExtraData: ExtraDataSets | null;
+  parsedEventLineCache: Map<string, ParsedEventLine>;
+  cachedEventValidators: Record<string, (word: string, precise: boolean) => number> | null;
+}
+
+// Kept on globalThis so Route Handlers and App Router SSR pages share minecraft.fds & compiled event lines.
+const META_DATA_KEY = Symbol.for('denizenm.metaData');
+type GlobalWithMetaData = typeof globalThis & { [META_DATA_KEY]?: MetaDataState };
+
+function getMetaDataState(): MetaDataState {
+  const g = globalThis as GlobalWithMetaData;
+  if (!g[META_DATA_KEY]) {
+    g[META_DATA_KEY] = {
+      cachedExtraData: null,
+      parsedEventLineCache: new Map<string, ParsedEventLine>(),
+      cachedEventValidators: null,
+    };
+  }
+  return g[META_DATA_KEY]!;
+}
 
 const SpecialEntityMatchables = new Set([
   'entity',
@@ -147,8 +167,9 @@ function parseSimpleFdsLists(content: string): Record<string, string[]> | null {
 }
 
 export function loadExtraData(): ExtraDataSets {
-  if (cachedExtraData) {
-    return cachedExtraData;
+  const state = getMetaDataState();
+  if (state.cachedExtraData) {
+    return state.cachedExtraData;
   }
 
   const fdsPath = path.join(process.cwd(), 'public', 'data', 'minecraft.fds');
@@ -185,7 +206,7 @@ export function loadExtraData(): ExtraDataSets {
   const blockArray = Array.from(blocks);
   const entityArray = Array.from(entities);
 
-  cachedExtraData = {
+  state.cachedExtraData = {
     biomes,
     blocks,
     enchantments,
@@ -204,7 +225,7 @@ export function loadExtraData(): ExtraDataSets {
     entityArray: entityArray.length > 0 ? entityArray : ['zombie', 'skeleton'],
   };
 
-  return cachedExtraData;
+  return state.cachedExtraData;
 }
 
 export function suggestExampleFor(type: string, data: ExtraDataSets, rng: () => number = Math.random): string {
@@ -350,14 +371,12 @@ export interface PreparedEventQuery {
   qWordSet: Set<string>;
 }
 
-const parsedEventLineCache = new Map<string, ParsedEventLine>();
-let cachedEventValidators: Record<string, (word: string, precise: boolean) => number> | null = null;
-
 function getEventValidators() {
-  if (!cachedEventValidators) {
-    cachedEventValidators = createValidators(loadExtraData());
+  const state = getMetaDataState();
+  if (!state.cachedEventValidators) {
+    state.cachedEventValidators = createValidators(loadExtraData());
   }
-  return cachedEventValidators;
+  return state.cachedEventValidators;
 }
 
 function compileEventToken(rawToken: string): ParsedEventToken {
@@ -382,6 +401,7 @@ function compileEventToken(rawToken: string): ParsedEventToken {
 }
 
 function parseEventLine(eventLine: string): ParsedEventLine {
+  const { parsedEventLineCache } = getMetaDataState();
   const cached = parsedEventLineCache.get(eventLine);
   if (cached) return cached;
 

@@ -49,10 +49,42 @@ export const SEARCH_QUALITY_NAMES = [
   'Perfect Name Match', // 10
 ];
 
-let globalMetaDocs: MetaDocsData | null = null;
-let initLoadPromise: Promise<MetaDocsData> | null = null;
-let activeReloadPromise: Promise<MetaDocsData> | null = null;
-let lastReloadAt = 0;
+interface CachedFilterMeta {
+  plugin: { slug: string; label: string };
+  asyncTokens: string | null;
+  features: HeightFeatures;
+}
+
+interface MetaStoreState {
+  globalMetaDocs: MetaDocsData | null;
+  initLoadPromise: Promise<MetaDocsData> | null;
+  activeReloadPromise: Promise<MetaDocsData> | null;
+  lastReloadAt: number;
+  filterMetaCache: WeakMap<AnyMetaObject, CachedFilterMeta>;
+  wrappedCardCache: WeakMap<AnyMetaObject, string>;
+  untaggedCleanCache: WeakMap<AnyMetaObject, string>;
+}
+
+// Kept on globalThis so Route Handlers (`chunks/`) and App Router SSR pages (`chunks/ssr/`)
+// share a single MetaDocsData instance, WeakMap card/filter caches, and atomic live reloads.
+const META_STORE_KEY = Symbol.for('denizenm.metaStore');
+type GlobalWithMetaStore = typeof globalThis & { [META_STORE_KEY]?: MetaStoreState };
+
+function getStoreState(): MetaStoreState {
+  const g = globalThis as GlobalWithMetaStore;
+  if (!g[META_STORE_KEY]) {
+    g[META_STORE_KEY] = {
+      globalMetaDocs: null,
+      initLoadPromise: null,
+      activeReloadPromise: null,
+      lastReloadAt: 0,
+      filterMetaCache: new WeakMap<AnyMetaObject, CachedFilterMeta>(),
+      wrappedCardCache: new WeakMap<AnyMetaObject, string>(),
+      untaggedCleanCache: new WeakMap<AnyMetaObject, string>(),
+    };
+  }
+  return g[META_STORE_KEY]!;
+}
 
 const CACHE_FILE = path.join(process.cwd(), 'cache', 'meta-docs.json');
 const DATA_DIR = path.join(process.cwd(), 'public', 'data');
@@ -62,11 +94,11 @@ const META_INDEX_FILE = path.join(DATA_DIR, 'meta-index.json');
 const CHANGELOG_FILE = path.join(DATA_DIR, 'changelog.json');
 
 export function isReloadInFlight(): boolean {
-  return activeReloadPromise !== null;
+  return getStoreState().activeReloadPromise !== null;
 }
 
 export function getLastReloadAt(): number {
-  return lastReloadAt;
+  return getStoreState().lastReloadAt;
 }
 
 async function statMtime(filePath: string): Promise<number> {
@@ -91,7 +123,8 @@ async function writeAtomic(filePath: string, data: string, mode = 0o644): Promis
 }
 
 async function fetchParseAndPersist(forceReload: boolean): Promise<MetaDocsData> {
-  const prevDocs = globalMetaDocs;
+  const store = getStoreState();
+  const prevDocs = store.globalMetaDocs;
   const isVercel = Boolean(process.env.VERCEL);
   let rawDocs: MetaDocsData;
   let suggestionsStr: string;
@@ -196,10 +229,10 @@ async function fetchParseAndPersist(forceReload: boolean): Promise<MetaDocsData>
   // and swap globalMetaDocs with zero awaits in between.
   const parsedSlim = JSON.parse(jsonStr);
   const slimDocs = hydrateMetaDocs(parsedSlim);
-  globalMetaDocs = slimDocs;
+  store.globalMetaDocs = slimDocs;
   invalidateMetaStatusCache();
   if (forceReload) {
-    lastReloadAt = Date.now();
+    store.lastReloadAt = Date.now();
   }
   return slimDocs;
 }
@@ -209,13 +242,15 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
     return reloadMetaDocs();
   }
 
+  const store = getStoreState();
+
   // Fast in-memory path: zero filesystem syscalls per request once loaded.
-  if (globalMetaDocs) {
-    return globalMetaDocs;
+  if (store.globalMetaDocs) {
+    return store.globalMetaDocs;
   }
 
-  if (initLoadPromise) {
-    return initLoadPromise;
+  if (store.initLoadPromise) {
+    return store.initLoadPromise;
   }
 
   const task = (async (): Promise<MetaDocsData> => {
@@ -236,7 +271,7 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
       try {
         const rawStr = await fsp.readFile(candidate, 'utf8');
         const hydrated = hydrateMetaDocs(JSON.parse(rawStr));
-        globalMetaDocs = hydrated;
+        store.globalMetaDocs = hydrated;
         return hydrated;
       } catch (e) {
         console.error(`Failed to read meta docs file (${candidate}):`, e);
@@ -257,7 +292,7 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
         const res = await fetch(cdnUrl, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
         if (res.ok) {
           const hydrated = hydrateMetaDocs(await res.json());
-          globalMetaDocs = hydrated;
+          store.globalMetaDocs = hydrated;
           return hydrated;
         }
       } catch (cdnErr) {
@@ -268,35 +303,36 @@ export async function getMetaDocs(forceReload = false): Promise<MetaDocsData> {
     return fetchParseAndPersist(false);
   })();
 
-  initLoadPromise = task;
+  store.initLoadPromise = task;
   try {
     return await task;
   } finally {
-    if (initLoadPromise === task) {
-      initLoadPromise = null;
+    if (store.initLoadPromise === task) {
+      store.initLoadPromise = null;
     }
   }
 }
 
 export async function reloadMetaDocs(): Promise<MetaDocsData> {
-  if (activeReloadPromise) {
-    return activeReloadPromise;
+  const store = getStoreState();
+  if (store.activeReloadPromise) {
+    return store.activeReloadPromise;
   }
 
   const task = (async (): Promise<MetaDocsData> => {
     // Wait for any in-flight cold-start load first so it cannot overwrite the reload result.
-    if (initLoadPromise) {
-      await initLoadPromise.catch(() => {});
+    if (store.initLoadPromise) {
+      await store.initLoadPromise.catch(() => {});
     }
     return fetchParseAndPersist(true);
   })();
 
-  activeReloadPromise = task;
+  store.activeReloadPromise = task;
   try {
     return await task;
   } finally {
-    if (activeReloadPromise === task) {
-      activeReloadPromise = null;
+    if (store.activeReloadPromise === task) {
+      store.activeReloadPromise = null;
     }
   }
 }
@@ -369,17 +405,8 @@ export const DOC_CARD_END = '</table></div>';
 /** Size of server-rendered HTML before the rest is deferred to the client. */
 export const HEAD_BUDGET_BYTES = 120_000;
 
-interface CachedFilterMeta {
-  plugin: { slug: string; label: string };
-  asyncTokens: string | null;
-  features: HeightFeatures;
-}
-
-const filterMetaCache = new WeakMap<AnyMetaObject, CachedFilterMeta>();
-const wrappedCardCache = new WeakMap<AnyMetaObject, string>();
-const untaggedCleanCache = new WeakMap<AnyMetaObject, string>();
-
 function getUntaggedCleanName(obj: AnyMetaObject): string {
+  const { untaggedCleanCache } = getStoreState();
   let cached = untaggedCleanCache.get(obj);
   if (cached === undefined) {
     cached = obj.cleanName.includes('tag.') ? obj.cleanName.replace(/tag\./g, '.') : obj.cleanName;
@@ -389,6 +416,7 @@ function getUntaggedCleanName(obj: AnyMetaObject): string {
 }
 
 function getFilterMeta(obj: AnyMetaObject): CachedFilterMeta {
+  const { filterMetaCache } = getStoreState();
   let meta = filterMetaCache.get(obj);
   if (meta === undefined) {
     const plugin = getPluginBucket(obj.plugin, obj.sourceFile);
@@ -407,6 +435,7 @@ function getFilterMeta(obj: AnyMetaObject): CachedFilterMeta {
 }
 
 export function wrapDocCard(obj: AnyMetaObject): string {
+  const { wrappedCardCache } = getStoreState();
   let wrapped = wrappedCardCache.get(obj);
   if (wrapped === undefined) {
     const { plugin, asyncTokens, features } = getFilterMeta(obj);
