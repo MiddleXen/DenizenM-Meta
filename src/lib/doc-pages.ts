@@ -7,7 +7,7 @@ import {
   getObjectTypeAsyncStatus,
   getTagAsyncStatus,
 } from './async-safety';
-import { matchEventPattern } from './meta-data';
+import { matchEventPatternPrepared, prepareEventQuery } from './meta-data';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
 import { cleanTag, ownGet, stripMetaLinksToText } from './util';
 import { FEATURES_STYLE_RE_SRC } from './card-height';
@@ -15,12 +15,101 @@ import { hrefForSuggestion } from './suggestions';
 import {
   DocViewModel,
   MetaActionObject,
+  MetaCommandObject,
   MetaDocsData,
   MetaEventObject,
+  MetaLanguageObject,
   MetaMechanismObject,
   MetaObjectTypeObject,
   MetaTagObject,
 } from './types';
+
+interface DocsLookupIndex {
+  commands: MetaCommandObject[];
+  tags: MetaTagObject[];
+  events: MetaEventObject[];
+  mechanisms: MetaMechanismObject[];
+  actions: MetaActionObject[];
+  languages: MetaLanguageObject[];
+  objectTypes: MetaObjectTypeObject[];
+  tagByUntagged: Map<string, MetaTagObject>;
+  mechsByBareName: Map<string, MetaMechanismObject[]>;
+  eventByCleanLine: Map<string, MetaEventObject>;
+  actionByKey: Map<string, MetaActionObject>;
+}
+
+const docsLookupCache = new WeakMap<MetaDocsData, DocsLookupIndex>();
+
+function getDocsLookup(docs: MetaDocsData): DocsLookupIndex {
+  let idx = docsLookupCache.get(docs);
+  if (idx) return idx;
+
+  const commands = Object.values(docs.commands);
+  const tags = Object.values(docs.tags);
+  const events = Object.values(docs.events);
+  const mechanisms = Object.values(docs.mechanisms);
+  const actions = Object.values(docs.actions);
+  const languages = Object.values(docs.languages);
+  const objectTypes = Object.values(docs.objectTypes);
+
+  const tagByUntagged = new Map<string, MetaTagObject>();
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i];
+    const u = t.cleanName.includes('tag.') ? t.cleanName.replace(/tag\./g, '.') : t.cleanName;
+    if (!tagByUntagged.has(u)) tagByUntagged.set(u, t);
+  }
+
+  const mechsByBareName = new Map<string, MetaMechanismObject[]>();
+  for (let i = 0; i < mechanisms.length; i++) {
+    const m = mechanisms[i];
+    const bare = m.mechName.toLowerCase();
+    let list = mechsByBareName.get(bare);
+    if (!list) {
+      list = [];
+      mechsByBareName.set(bare, list);
+    }
+    list.push(m);
+  }
+
+  const eventByCleanLine = new Map<string, MetaEventObject>();
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    for (let j = 0; j < e.cleanEvents.length; j++) {
+      const ce = e.cleanEvents[j];
+      if (!eventByCleanLine.has(ce)) eventByCleanLine.set(ce, e);
+    }
+  }
+
+  const actionByKey = new Map<string, MetaActionObject>();
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i];
+    const candidates = a.cleanActions || (a.actions ? a.actions.map((s) => s.toLowerCase()) : []);
+    for (let j = 0; j < candidates.length; j++) {
+      const ca = candidates[j];
+      if (!actionByKey.has(ca)) actionByKey.set(ca, a);
+      if (ca.startsWith('on ')) {
+        const stripped = ca.slice(3);
+        if (!actionByKey.has(stripped)) actionByKey.set(stripped, a);
+      }
+    }
+  }
+
+  idx = {
+    commands,
+    tags,
+    events,
+    mechanisms,
+    actions,
+    languages,
+    objectTypes,
+    tagByUntagged,
+    mechsByBareName,
+    eventByCleanLine,
+    actionByKey,
+  };
+  docsLookupCache.set(docs, idx);
+  return idx;
+}
 
 export const DOC_KINDS = ['Commands', 'Tags', 'Events', 'Mechanisms', 'Actions', 'Languages', 'ObjectTypes', 'Search'] as const;
 export type DocKind = (typeof DOC_KINDS)[number];
@@ -46,7 +135,7 @@ export function normalizeDocId(id: string | null | undefined): string | null {
  * Bump whenever the generated HTML or the head/rest split changes, so browsers never combine a
  * freshly rendered head with a rest part cached (max-age) from the previous format.
  */
-export const REST_FORMAT = '15';
+export const REST_FORMAT = '16';
 
 export function metaVersionFor(docs: MetaDocsData): string {
   return String(docs.lastReload || '0').replace(/\W/g, '');
@@ -164,7 +253,7 @@ function findExactObjectType(docs: MetaDocsData, clean: string): MetaObjectTypeO
   return ownGet(docs.objectTypes, clean) || ownGet(docs.objectTypes, clean + 'tag');
 }
 
-function findExactMechanism(docs: MetaDocsData, clean: string): MetaMechanismObject | undefined {
+function findExactMechanism(docs: MetaDocsData, lookup: DocsLookupIndex, clean: string): MetaMechanismObject | undefined {
   const direct = ownGet(docs.mechanisms, clean);
   if (direct) return direct;
   if (clean.includes('.')) {
@@ -186,39 +275,40 @@ function findExactMechanism(docs: MetaDocsData, clean: string): MetaMechanismObj
     const inherited = expandInheritedQueries(clean).map((t) => ownGet(docs.mechanisms, t)).find(Boolean);
     if (inherited) return inherited;
     if (mechName) {
-      const byName = Object.values(docs.mechanisms).filter((m) => m.mechName.toLowerCase() === mechName);
-      if (byName.length === 1) return byName[0];
+      const byName = lookup.mechsByBareName.get(mechName);
+      if (byName && byName.length === 1) return byName[0];
     }
     return undefined;
   }
-  const exactBare = Object.values(docs.mechanisms).filter((m) => m.mechName.toLowerCase() === clean);
-  return exactBare.length === 1 ? exactBare[0] : undefined;
+  const exactBare = lookup.mechsByBareName.get(clean);
+  return exactBare && exactBare.length === 1 ? exactBare[0] : undefined;
 }
 
-function findExactAction(docs: MetaDocsData, clean: string): MetaActionObject | undefined {
+function findExactAction(docs: MetaDocsData, lookup: DocsLookupIndex, clean: string): MetaActionObject | undefined {
   const actKey = normalizeScriptQuery(clean).strippedEvent;
   return (
     ownGet(docs.actions, actKey) ||
     ownGet(docs.actions, 'on ' + actKey) ||
-    Object.values(docs.actions).find((a) => {
-      const candidates = a.cleanActions || (a.actions ? a.actions.map((s) => s.toLowerCase()) : []);
-      return candidates.some((ca) => ca === actKey || ca === 'on ' + actKey);
-    })
+    lookup.actionByKey.get(actKey)
   );
 }
 
-function findExactEvent(docs: MetaDocsData, clean: string): MetaEventObject | undefined {
+function findExactEvent(docs: MetaDocsData, lookup: DocsLookupIndex, clean: string): MetaEventObject | undefined {
   const evtKey = normalizeScriptQuery(clean).strippedEvent;
   if (!evtKey) return undefined;
-  const exact =
-    ownGet(docs.events, evtKey) ||
-    Object.values(docs.events).find((e) => e.cleanEvents.some((ce) => ce === evtKey));
+  const exact = ownGet(docs.events, evtKey) || lookup.eventByCleanLine.get(evtKey);
   if (exact) return exact;
 
-  const prefixMatches = Object.values(docs.events).filter((e) =>
-    e.cleanEvents.some((ce) => ce.startsWith(evtKey + ' '))
-  );
-  return prefixMatches.length === 1 ? prefixMatches[0] : undefined;
+  const prefix = evtKey + ' ';
+  let matched: MetaEventObject | undefined;
+  for (let i = 0; i < lookup.events.length; i++) {
+    const e = lookup.events[i];
+    if (e.cleanEvents.some((ce) => ce.startsWith(prefix))) {
+      if (matched) return undefined;
+      matched = e;
+    }
+  }
+  return matched;
 }
 
 function matchInheritedOrFallbackMechanisms(
@@ -277,15 +367,16 @@ function emptyDocViewModel(max: number, search: string): DocViewModel {
 }
 
 function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocViewModel {
+  const lookup = getDocsLookup(docs);
   switch (kind) {
     case 'Commands': {
       const cmdId = id ? normalizeScriptQuery(id).strippedCmd : null;
-      if (id && !cmdId) return emptyDocViewModel(Object.keys(docs.commands).length, id);
-      return handleMetaPage(Object.values(docs.commands), cmdId);
+      if (id && !cmdId) return emptyDocViewModel(lookup.commands.length, id);
+      return handleMetaPage(lookup.commands, cmdId);
     }
     case 'Tags': {
       const tagId = id ? cleanTag(id).trim().toLowerCase() : null;
-      const tagList = Object.values(docs.tags);
+      const tagList = lookup.tags;
       if (id && !tagId) return emptyDocViewModel(tagList.length, id);
       const extra = (current: MetaTagObject[]): MetaTagObject[] | null => {
         if (!tagId || current.some((t) => t.cleanName === tagId || t.cleanName.replace(/tag\./g, '.') === tagId)) {
@@ -297,8 +388,8 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
     }
     case 'Mechanisms': {
       const mechId = id ? id.trim().toLowerCase() : null;
-      const mechList = Object.values(docs.mechanisms);
-      const exactMech = mechId ? findExactMechanism(docs, mechId) : undefined;
+      const mechList = lookup.mechanisms;
+      const exactMech = mechId ? findExactMechanism(docs, lookup, mechId) : undefined;
       const extra = (current: MetaMechanismObject[]): MetaMechanismObject[] | null => {
         if (!mechId) return null;
         const fromInherit = matchInheritedOrFallbackMechanisms(mechList, mechId, current, exactMech) || [];
@@ -314,51 +405,55 @@ function buildModel(docs: MetaDocsData, kind: DocKind, id: string | null): DocVi
     }
     case 'Actions': {
       const clean = id ? id.trim().toLowerCase() : null;
-      const exactAct = clean ? findExactAction(docs, clean) : undefined;
+      const exactAct = clean ? findExactAction(docs, lookup, clean) : undefined;
       const actId = exactAct ? exactAct.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
-      if (id && !actId) return emptyDocViewModel(Object.keys(docs.actions).length, id);
-      return handleMetaPage(Object.values(docs.actions), actId);
+      if (id && !actId) return emptyDocViewModel(lookup.actions.length, id);
+      return handleMetaPage(lookup.actions, actId);
     }
     case 'Languages':
-      return handleMetaPage(Object.values(docs.languages), id);
+      return handleMetaPage(lookup.languages, id);
     case 'ObjectTypes': {
       const clean = id ? id.trim().toLowerCase() : null;
       const exactOt = clean ? findExactObjectType(docs, clean) : undefined;
       if (exactOt && clean && exactOt.cleanName !== clean) {
-        const otList = Object.values(docs.objectTypes);
+        const otList = lookup.objectTypes;
         const related = otList.filter((o) => o !== exactOt && getMatchQuality(o.searchHelper, clean) > 6);
         return handleMetaPage(otList, exactOt.cleanName, related.length > 0 ? () => related : undefined);
       }
-      return handleMetaPage(Object.values(docs.objectTypes), clean);
+      return handleMetaPage(lookup.objectTypes, clean);
     }
     case 'Events': {
       const clean = id ? id.trim().toLowerCase() : null;
-      const exactEvt = clean ? findExactEvent(docs, clean) : undefined;
+      const exactEvt = clean ? findExactEvent(docs, lookup, clean) : undefined;
       const evtId = exactEvt ? exactEvt.cleanName : (clean ? normalizeScriptQuery(clean).strippedEvent : null);
-      const eventList = Object.values(docs.events);
+      const eventList = lookup.events;
       if (id && !evtId) return emptyDocViewModel(eventList.length, id);
       const extra = (current: MetaEventObject[]): MetaEventObject[] | null => {
         if (!evtId || current.some((e) => e.cleanName === evtId)) return null;
 
-        const patternScored: Array<{ evt: MetaEventObject; score: number }> = [];
-        for (const e of eventList) {
-          let best = 0;
-          for (const line of e.events) {
-            const s = matchEventPattern(line, evtId);
-            if (s > best) best = s;
+        const prepared = prepareEventQuery(evtId);
+        if (prepared) {
+          const patternScored: Array<{ evt: MetaEventObject; score: number }> = [];
+          for (let i = 0; i < eventList.length; i++) {
+            const e = eventList[i];
+            let best = 0;
+            for (let j = 0; j < e.events.length; j++) {
+              const s = matchEventPatternPrepared(e.events[j], prepared);
+              if (s > best) best = s;
+            }
+            if (best > 0) {
+              patternScored.push({ evt: e, score: best });
+            }
           }
-          if (best > 0) {
-            patternScored.push({ evt: e, score: best });
+          if (patternScored.length > 0) {
+            patternScored.sort((a, b) => b.score - a.score);
+            return patternScored.map((p) => p.evt);
           }
-        }
-        if (patternScored.length > 0) {
-          patternScored.sort((a, b) => b.score - a.score);
-          return patternScored.map((p) => p.evt);
         }
 
         if (current.length === 0) {
-          const clean = evtId.toLowerCase();
-          const matches = eventList.filter((e) => e.cleanEvents.some((ce) => ce.includes(clean)));
+          const cleanEvt = evtId.toLowerCase();
+          const matches = eventList.filter((e) => e.cleanEvents.some((ce) => ce.includes(cleanEvt)));
           return matches.length > 0 ? matches : null;
         }
         return null;
@@ -541,18 +636,19 @@ export async function buildDocPageMetadata(
   sectionLabel: string
 ): Promise<Metadata> {
   const docs = await getMetaDocs();
+  const lookup = getDocsLookup(docs);
   const id = normalizeDocId(rawId);
   const clean = id ? id.toLowerCase() : '';
 
   if (!clean) {
     const countMap: Record<DocKind, number> = {
-      Commands: Object.keys(docs.commands).length,
-      Tags: Object.keys(docs.tags).length,
-      Events: Object.keys(docs.events).length,
-      Mechanisms: Object.keys(docs.mechanisms).length,
-      Actions: Object.keys(docs.actions).length,
-      Languages: Object.keys(docs.languages).length,
-      ObjectTypes: Object.keys(docs.objectTypes).length,
+      Commands: lookup.commands.length,
+      Tags: lookup.tags.length,
+      Events: lookup.events.length,
+      Mechanisms: lookup.mechanisms.length,
+      Actions: lookup.actions.length,
+      Languages: lookup.languages.length,
+      ObjectTypes: lookup.objectTypes.length,
       Search: docs.allObjects.length,
     };
     const count = countMap[kind];
@@ -583,8 +679,7 @@ export async function buildDocPageMetadata(
   } else if (kind === 'Tags') {
     const tagKey = cleanTag(clean).trim();
     let tag = tagKey
-      ? ownGet(docs.tags, tagKey) ||
-        Object.values(docs.tags).find((t) => t.cleanName.replace(/tag\./g, '.') === tagKey)
+      ? ownGet(docs.tags, tagKey) || lookup.tagByUntagged.get(tagKey)
       : undefined;
     if (!tag && tagKey.includes('.')) {
       const targets = expandInheritedQueries(tagKey);
@@ -599,7 +694,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM tag ${tag.tagFull} documentation.`, hrefForSuggestion('Tag', tag.cleanName));
     }
   } else if (kind === 'Mechanisms') {
-    const mech = findExactMechanism(docs, clean);
+    const mech = findExactMechanism(docs, lookup, clean);
     if (mech) {
       const inputPart = mech.input ? ` (${mech.input})` : '';
       const title = `${mech.fullName}${inputPart} • Mechanism | DenizenM Meta`;
@@ -607,7 +702,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM mechanism ${mech.fullName} documentation.`, hrefForSuggestion('Mechanism', mech.cleanName));
     }
   } else if (kind === 'Events') {
-    const evt = findExactEvent(docs, clean);
+    const evt = findExactEvent(docs, lookup, clean);
     if (evt) {
       const title = `on ${evt.cleanName} • Event | DenizenM Meta`;
       const desc = cleanPlainSummary(
@@ -641,7 +736,7 @@ export async function buildDocPageMetadata(
       return makeRichMeta(title, desc || `DenizenM language explanation: ${lang.name}.`, hrefForSuggestion('Language', lang.cleanName));
     }
   } else if (kind === 'Actions') {
-    const act = findExactAction(docs, clean);
+    const act = findExactAction(docs, lookup, clean);
     if (act) {
       const title = `${act.name} • NPC Action | DenizenM Meta`;
       const desc = cleanPlainSummary(act.triggers);

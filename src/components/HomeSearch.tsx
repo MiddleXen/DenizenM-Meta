@@ -137,6 +137,7 @@ export function HomeSearch() {
                 setIsOpen(true);
                 setActiveIndex(-1);
               }}
+              onMouseEnter={preloadSuggestions}
               onFocus={() => {
                 preloadSuggestions();
                 if (searchValue.trim()) setIsOpen(true);

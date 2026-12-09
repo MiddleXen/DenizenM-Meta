@@ -205,6 +205,7 @@ interface NormalizedSuggestion {
   untaggedClean: string;
   untaggedName: string;
   keywords: string[];
+  keywordsJoined: string;
   combined: string;
   eventTokenLines?: string[][];
 }
@@ -218,6 +219,7 @@ function buildNormalizedEntry(item: SearchSuggestion): NormalizedSuggestion {
   const n = rawNameLow.replace(/^<|>$/g, '');
   const d = item.description.toLowerCase();
   const keywords = (item.keywords || []).map((k) => k.toLowerCase());
+  const keywordsJoined = keywords.length > 0 ? keywords.join('\0') : '';
   const untaggedClean = c.replace(/tag\./g, '.');
   const untaggedName = n.replace(/tag\./g, '.');
   const extraUntagged =
@@ -232,6 +234,7 @@ function buildNormalizedEntry(item: SearchSuggestion): NormalizedSuggestion {
     untaggedClean,
     untaggedName,
     keywords,
+    keywordsJoined,
     combined: `${c} ${n}${extraUntagged} ${d} ${keywords.join(' ')}`,
   };
   if (item.type === 'Event') {
@@ -248,6 +251,11 @@ function getIndexedList(list: SearchSuggestion[]): NormalizedSuggestion[] {
     listIndexCache.set(list, indexed);
   }
   return indexed;
+}
+
+/** Pre-warms the normalized autocomplete index right after fetch so the very first keystroke has zero indexing lag. */
+export function warmSuggestionsIndex(list: SearchSuggestion[]): void {
+  getIndexedList(list);
 }
 
 /** Browser-safe lightweight matcher for event patterns like `<entity> enters|exits <area>` or `player breaks (<material>)`. */
@@ -329,13 +337,16 @@ export function filterSuggestions(
   const spaceQ = ' ' + q;
 
   const indexed = getIndexedList(list);
-  const scored: Array<{ item: SearchSuggestion; score: number }> = [];
+  const qHasNul = q.indexOf('\0') !== -1;
+  // All scores are integers in 1..100; bucketing avoids O(N log N) sorting of thousands of low-score matches.
+  const buckets: Array<SearchSuggestion[] | undefined> = new Array(101);
+  let maxScore = 0;
 
   for (let i = 0; i < indexed.length; i++) {
     const entry = indexed[i];
     if (catLow && entry.typeLow !== catLow) continue;
 
-    const { item, c, n, d, untaggedClean, untaggedName, keywords, combined, eventTokenLines } = entry;
+    const { item, c, n, d, untaggedClean, untaggedName, keywords, keywordsJoined, combined, eventTokenLines } = entry;
     let score = 0;
 
     if (c === q || n === q || untaggedClean === q || untaggedName === q) {
@@ -362,13 +373,15 @@ export function filterSuggestions(
       score = 55;
     } else {
       let kwScore = 0;
-      for (let k = 0; k < keywords.length; k++) {
-        const kw = keywords[k];
-        if (kw === q) {
-          kwScore = 45;
-          break;
+      if (keywordsJoined && (qHasNul || keywordsJoined.indexOf(q) !== -1)) {
+        for (let k = 0; k < keywords.length; k++) {
+          const kw = keywords[k];
+          if (kw === q) {
+            kwScore = 45;
+            break;
+          }
+          if (kwScore === 0 && kw.includes(q)) kwScore = 35;
         }
-        if (kwScore === 0 && kw.includes(q)) kwScore = 35;
       }
       if (kwScore > 0) {
         score = kwScore;
@@ -418,16 +431,28 @@ export function filterSuggestions(
     }
 
     if (score > 0) {
-      scored.push({ item, score });
+      let bucket = buckets[score];
+      if (!bucket) {
+        bucket = [];
+        buckets[score] = bucket;
+      }
+      bucket.push(item);
+      if (score > maxScore) maxScore = score;
     }
   }
 
-  scored.sort((a, b) => {
-    if (a.score !== b.score) {
-      return b.score - a.score;
+  const out: SearchSuggestion[] = [];
+  for (let s = maxScore; s >= 1 && out.length < limit; s--) {
+    const bucket = buckets[s];
+    if (!bucket) continue;
+    if (bucket.length > 1) {
+      bucket.sort((a, b) => a.cleanName.length - b.cleanName.length);
     }
-    return a.item.cleanName.length - b.item.cleanName.length;
-  });
+    const take = Math.min(bucket.length, limit - out.length);
+    for (let i = 0; i < take; i++) {
+      out.push(bucket[i]);
+    }
+  }
 
-  return scored.slice(0, limit).map((s) => s.item);
+  return out;
 }

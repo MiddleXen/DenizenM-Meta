@@ -44,7 +44,7 @@ import { estimateCardFeatures } from './card-height';
 import metaSources from '../../meta-sources.json';
 
 const PRIMARY_ROW_RE =
-  /(<tr class="table-primary"><td class="td-doc-key">[^<]+<\/td>)<td>(<a\s+id="([^"]*)"\s+href="([^"]*)"\s+data-copy-text="([^"]*)"[^>]*class="doc-anchor-link"[^>]*>[\s\S]*?<\/a>)<\/td>(<\/tr>)/;
+  /(<tr class="table-primary"><td class="td-doc-key">[^<]+<\/td>)<td>(<a\s+id="([^"]*)"\s+href="([^"]*)"(?:\s+data-copy-text="[^"]*")?[^>]*class="doc-anchor-link"[^>]*>[\s\S]*?<\/a>)<\/td>(<\/tr>)/;
 const PRE_BLOCK_RE = /<pre><code>([\s\S]*?)<\/code><\/pre>/g;
 
 /**
@@ -57,7 +57,7 @@ export function enhanceDocCardHtml(rawHtml: string): string {
   if (!out.includes('doc-card-actions')) {
     out = out.replace(
       PRIMARY_ROW_RE,
-      (_, keyCol: string, anchorHtml: string, idAttr: string, _href: string, _copyAttr: string, rowEnd: string) => {
+      (_, keyCol: string, anchorHtml: string, idAttr: string, _href: string, rowEnd: string) => {
         const actions = idAttr
           ? `<button type="button" class="doc-action-btn doc-action-link" data-copy-link="${idAttr}" title="Copy direct link to this entry" aria-label="Copy direct link"># Link</button>`
           : '';
@@ -721,6 +721,49 @@ export function buildSearchables(obj: BaseMetaObject): SearchableHelpers {
   };
 }
 
+interface SearchIndex {
+  pm: string;
+  sy: string;
+  st: string;
+  de: string;
+  ba: string;
+  core: string;
+  all: string;
+}
+
+const searchIndexCache = new WeakMap<SearchableHelpers, SearchIndex>();
+
+function getSearchIndex(helpers: SearchableHelpers): SearchIndex {
+  let idx = searchIndexCache.get(helpers);
+  if (!idx) {
+    const pm = helpers.perfectMatches.join('\0');
+    const sy = helpers.synonyms.join('\0');
+    const st = helpers.strongs.join('\0');
+    const de = helpers.decents.join('\0');
+    const ba = helpers.backups.join('\0');
+    const core = `${pm}\0${sy}\0${st}\0${de}`;
+    const all = ba ? `${core}\0${ba}` : core;
+    idx = { pm, sy, st, de, ba, core, all };
+    searchIndexCache.set(helpers, idx);
+  }
+  return idx;
+}
+
+function joinedHasAllWords(joined: string, words: string[]): boolean {
+  // Check longest word first when 2-4 words (usually rarest token -> fastest rejection)
+  const len = words.length;
+  if (len === 2) {
+    if (words[1].length > words[0].length) {
+      return joined.indexOf(words[1]) !== -1 && joined.indexOf(words[0]) !== -1;
+    }
+    return joined.indexOf(words[0]) !== -1 && joined.indexOf(words[1]) !== -1;
+  }
+  for (let w = 0; w < len; w++) {
+    if (joined.indexOf(words[w]) === -1) return false;
+  }
+  return true;
+}
+
 function checkSearchList(list: string[], q: string, val: number): number {
   let partial = false;
   for (let i = 0; i < list.length; i++) {
@@ -757,6 +800,45 @@ export function getMatchQuality(helpers: SearchableHelpers, query: string, preco
   if (!query) return 0;
   const q = precomputedWords ? query : query.toLowerCase().trim();
   if (!q) return 0;
+
+  // Fast SIMD-friendly indexOf path (strictly guarded against NUL separator in query)
+  if (q.indexOf('\0') === -1) {
+    const idx = getSearchIndex(helpers);
+    if (idx.all.indexOf(q) !== -1) {
+      if (idx.pm.indexOf(q) !== -1) return helpers.perfectMatches.includes(q) ? 10 : 9;
+      if (idx.sy.indexOf(q) !== -1) return helpers.synonyms.includes(q) ? 8 : 7;
+      if (idx.st.indexOf(q) !== -1) return helpers.strongs.includes(q) ? 6 : 5;
+      if (idx.de.indexOf(q) !== -1) return helpers.decents.includes(q) ? 4 : 3;
+      return helpers.backups.includes(q) ? 2 : 1;
+    }
+
+    const rawWords = precomputedWords ?? q.split(/\s+/).filter(Boolean);
+    const words = rawWords.length > 16 ? rawWords.slice(0, 16) : rawWords;
+    if (words.length <= 1) return 0;
+
+    if (!joinedHasAllWords(idx.core, words)) return 0;
+
+    if (idx.pm && joinedHasAllWords(idx.pm, words)) {
+      const score = listHasAllWordsInOne(helpers.perfectMatches, words, 9);
+      if (score > 0) return score;
+    }
+    if (idx.sy && joinedHasAllWords(idx.sy, words)) {
+      const score = listHasAllWordsInOne(helpers.synonyms, words, 7);
+      if (score > 0) return score;
+    }
+    if (idx.st && joinedHasAllWords(idx.st, words)) {
+      const score = listHasAllWordsInOne(helpers.strongs, words, 5);
+      if (score > 0) return score;
+    }
+
+    // Every word is already verified to exist in idx.core (perfectMatches | synonyms | strongs | decents).
+    if (idx.pm) {
+      for (let w = 0; w < words.length; w++) {
+        if (idx.pm.indexOf(words[w]) !== -1) return 7;
+      }
+    }
+    return 4;
+  }
 
   let score = checkSearchList(helpers.perfectMatches, q, 10);
   if (score > 0) return score;
@@ -827,21 +909,32 @@ export async function loadAllMetaDocs(
   const asyncCollector = new AsyncSafetyCollector();
   const sourceCommits: Record<string, string> = {};
 
-  for (const src of sources) {
+  const downloaded = await Promise.all(
+    sources.map(async (src) => {
+      try {
+        const hash = crypto.createHash('md5').update(src).digest('hex').slice(0, 10);
+        const fileName = `${path.basename(src).replace('.zip', '')}-${hash}.zip`;
+        const cachePath = path.join(cacheDir, fileName);
+        const zipBuf = await downloadFile(src, cachePath, forceDownload);
+        return { src, zipBuf, err: null as unknown };
+      } catch (err) {
+        return { src, zipBuf: null as Buffer | null, err };
+      }
+    })
+  );
+
+  for (const { src, zipBuf, err } of downloaded) {
     try {
-      const hash = crypto.createHash('md5').update(src).digest('hex').slice(0, 10);
-      const fileName = `${path.basename(src).replace('.zip', '')}-${hash}.zip`;
-      const cachePath = path.join(cacheDir, fileName);
-      const zipBuf = await downloadFile(src, cachePath, forceDownload);
+      if (err || !zipBuf) throw err || new Error('Empty archive buffer');
       // GitHub stores the archived commit's SHA as the zip comment.
       const commit = new AdmZip(zipBuf).getZipComment().trim();
       if (/^[0-9a-f]{40}$/.test(commit)) sourceCommits[src] = commit;
       const repo = repoFromSourceUrl(src);
       const parsed = parseRawMetaBlocks(zipBuf, src, (content) => asyncCollector.visitJavaFile(content, repo));
       rawBlocks.push(...parsed);
-    } catch (err: any) {
-      console.error(`Error loading source ${src}:`, err);
-      loadErrors.push(`Source download error ${src}: ${err.message}`);
+    } catch (e: any) {
+      console.error(`Error loading source ${src}:`, e);
+      loadErrors.push(`Source download error ${src}: ${e.message}`);
       if (options?.failOnPartialError) {
         throw new Error(`Partial upstream load failure (${loadErrors.join('; ')}); keeping existing dataset.`);
       }
@@ -1534,7 +1627,7 @@ export async function loadAllMetaDocs(
       case 'Command': {
         const cmd = obj as MetaCommandObject;
         const asyncInfo = getCommandAsyncStatus(cmd.name);
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr('- ' + cmd.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(cmd.name)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(cmd.name)}</span></a>`, false);
         html += tableLine('default', 'Async Status', `${asyncInfo.badgeHtml} <span class="badge-async-desc">${escapeForHTML(asyncInfo.descriptionText)}</span>`, false);
         html += renderGuideRow(cmd.guide);
         html += tableLine('default', 'Syntax', htmlizeSyntax(cmd.syntax), false);
@@ -1556,7 +1649,7 @@ export async function loadAllMetaDocs(
       case 'Tag': {
         const tag = obj as MetaTagObject;
         const tagAsync = getTagAsyncStatus(tag.cleanedName || tag.cleanName, tag.beforeDot, tag.afterDotCleaned, tag.sourceFile);
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(tag.tagFull)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(tag.tagFull)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(tag.tagFull)}</span></a>`, false);
         html += tableLine('default', 'Async Safety', `${tagAsync.badgeHtml} <span class="badge-async-desc">${escapeForHTML(tagAsync.descriptionText)}</span>`, false);
         html += renderGuideRow(tag.guide);
         if (tag.returns) {
@@ -1593,7 +1686,7 @@ export async function loadAllMetaDocs(
 
       case 'Event': {
         const evt = obj as MetaEventObject;
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr('on ' + evt.cleanName + ':')}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(evt.cleanName)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(evt.cleanName)}</span></a>`, false);
         html += renderGuideRow(evt.guide);
         html += tableLine('secondary', 'Event Lines', evt.events.map(generateEventExplainer).join('\n<br>'), false);
         html += tableLine('default', 'Triggers', evt.triggers, true);
@@ -1635,7 +1728,7 @@ export async function loadAllMetaDocs(
 
       case 'Mechanism': {
         const mech = obj as MetaMechanismObject;
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(mech.mechName)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(mech.mechName)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(mech.mechName)}</span></a>`, false);
         html += renderGuideRow(mech.guide);
         html += tableLine('default', 'Object', `<a href="/Docs/ObjectTypes/${encodeURIComponent(mech.mechObject.toLowerCase())}">${escapeForHTML(mech.mechObject)}</a>`, false);
         const inputBase = mech.input ? mech.input.split('(')[0].trim().toLowerCase() : '';
@@ -1667,7 +1760,7 @@ export async function loadAllMetaDocs(
         } else {
           fullNameText = `<span class="doc_name">${escapeForHTML(act.name)}</span>`;
         }
-        html += tableLine('primary', 'Action Lines', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(act.name + ':')}" class="doc-anchor-link">${fullNameText}</a>`, false);
+        html += tableLine('primary', 'Action Lines', `<a id="${aID}" href="${aHref}" class="doc-anchor-link">${fullNameText}</a>`, false);
         html += renderGuideRow(act.guide);
         html += tableLine('default', 'Triggers', act.triggers, true);
         if (act.examples) {
@@ -1682,7 +1775,7 @@ export async function loadAllMetaDocs(
 
       case 'Language': {
         const lang = obj as MetaLanguageObject;
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(lang.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(lang.name)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(lang.name)}</span></a>`, false);
         html += renderGuideRow(lang.guide);
         html += tableLine('default', 'Description', lang.description, true);
         break;
@@ -1692,7 +1785,7 @@ export async function loadAllMetaDocs(
         const ot = obj as MetaObjectTypeObject;
         const otAsync = getObjectTypeAsyncStatus(ot.typeName || ot.cleanName, ot.sourceFile);
         const linkObjType = (targetName: string) => `<a href="/Docs/ObjectTypes/${encodeURIComponent(targetName.toLowerCase())}">${escapeForHTML(targetName)}</a>`;
-        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" data-copy-text="${escapeHtmlAttr(ot.name)}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(ot.name)}</span></a>`, false);
+        html += tableLine('primary', 'Name', `<a id="${aID}" href="${aHref}" class="doc-anchor-link"><span class="doc_name">${escapeForHTML(ot.name)}</span></a>`, false);
         html += tableLine('default', 'Async Support', `${otAsync.badgeHtml} <span class="badge-async-desc">${escapeForHTML(otAsync.descriptionText)}</span>`, false);
         html += renderGuideRow(ot.guide);
         const tCount = tagCountByType.get(ot.cleanName) || 0;

@@ -27,7 +27,7 @@ import {
   getTagAsyncStatus,
   setAsyncSafetyData,
 } from './async-safety';
-import { matchEventPattern } from './meta-data';
+import { matchEventPatternPrepared, prepareEventQuery } from './meta-data';
 import { expandInheritedQueries, normalizeScriptQuery, setObjectInheritance } from './object-inheritance';
 import { buildSuggestionsFromDocs, serializeSuggestions } from './suggestions';
 import { buildChangelog, buildMetaIndex, loadPreviousState } from './changelog';
@@ -618,6 +618,9 @@ function splitBoundedWords(text: string): string[] {
     out.push(w);
     if (out.length >= MAX_SEARCH_WORDS) break;
   }
+  if (out.length > 1) {
+    out.sort((a, b) => b.length - a.length);
+  }
   return out;
 }
 
@@ -780,16 +783,26 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
 
   const primaryWords = splitBoundedWords(primarySearch);
   const searchLowWords = primarySearch !== searchLow ? splitBoundedWords(searchLow) : primaryWords;
+  // If searchLow strictly refines primarySearch (e.g. "on player breaks block" vs "player breaks block"),
+  // any object scoring 0 on primarySearch is mathematically guaranteed to score 0 on searchLow as well.
+  const needSearchLowFallback =
+    primarySearch !== searchLow &&
+    !(
+      searchLow.includes(primarySearch) &&
+      primaryWords.length <= 16 &&
+      searchLowWords.length <= 16 &&
+      primaryWords.every((pw) => searchLowWords.some((sw) => sw.includes(pw)))
+    );
   const inheritedTargets = primarySearch.includes('.') ? expandInheritedQueries(primarySearch) : [];
   const inheritedSet = inheritedTargets.length > 0 ? new Set(inheritedTargets) : null;
-  const checkEventPattern = primarySearch.includes(' ');
+  const preparedEventQuery = primarySearch.includes(' ') ? prepareEventQuery(primarySearch) : null;
 
   const matches: GlobalSearchMatch[] = [];
 
   for (let i = 0; i < allObjects.length; i++) {
     const obj = allObjects[i];
     let quality = getMatchQuality(obj.searchHelper, primarySearch, primaryWords);
-    if (quality === 0 && primarySearch !== searchLow) {
+    if (quality === 0 && needSearchLowFallback) {
       quality = getMatchQuality(obj.searchHelper, searchLow, searchLowWords);
     }
 
@@ -815,10 +828,10 @@ export function searchAllObjects(allObjects: AnyMetaObject[], query: string): Gl
       }
     }
 
-    if (quality < 8 && checkEventPattern && obj.type === 'Event') {
+    if (quality < 8 && preparedEventQuery && obj.type === 'Event') {
       const evt = obj as MetaEventObject;
       for (let e = 0; e < evt.events.length; e++) {
-        const pScore = matchEventPattern(evt.events[e], primarySearch);
+        const pScore = matchEventPatternPrepared(evt.events[e], preparedEventQuery);
         if (pScore > quality) quality = pScore;
       }
     }

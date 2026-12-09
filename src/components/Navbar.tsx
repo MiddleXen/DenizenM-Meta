@@ -343,6 +343,7 @@ export function Navbar() {
                     setIsSearchOpen(true);
                     setSearchActiveIndex(-1);
                   }}
+                  onMouseEnter={preloadSuggestions}
                   onFocus={() => {
                     preloadSuggestions();
                     setSearchFocused(true);

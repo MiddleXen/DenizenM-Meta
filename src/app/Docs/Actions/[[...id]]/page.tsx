@@ -3,6 +3,12 @@ import { buildDocPageMetadata, loadDocPage } from '@/lib/doc-pages';
 import { fixID } from '@/lib/util';
 import { DocPageLayout } from '@/components/DocPageLayout';
 
+export const revalidate = 300;
+
+export function generateStaticParams() {
+  return [{ id: [] }];
+}
+
 interface PageProps {
   params: Promise<{ id?: string[] }>;
 }

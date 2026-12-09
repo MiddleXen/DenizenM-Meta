@@ -10,8 +10,8 @@ const isProd = process.env.NODE_ENV === 'production';
 const cspDirectives = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isProd ? '' : " 'unsafe-eval'"}`,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
   "form-action 'self'",
@@ -48,11 +48,14 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/**': ['./public/data/**'],
   },
+  cacheMaxMemorySize: 20 * 1024 * 1024,
   compiler: {
     removeConsole: isProd ? { exclude: ['error', 'warn'] } : false,
   },
   experimental: {
     optimizeCss: true,
+    optimizePackageImports: ['lucide-react'],
+    ...(process.env.VERCEL ? {} : { isrFlushToDisk: false }),
   },
   async rewrites() {
     const docSections = [

@@ -323,12 +323,34 @@ export function createValidators(data: ExtraDataSets): Record<string, (word: str
   };
 }
 
-interface EventSegment {
-  optional: boolean;
-  tokens: string[];
+interface ParsedEventToken {
+  possessive: boolean;
+  kind: 'placeholder' | 'literalPlaceholder' | 'pipe' | 'exact';
+  value: string;
+  pipeOptions?: string[];
 }
 
-const parsedEventLineCache = new Map<string, EventSegment[]>();
+interface ParsedEventSegment {
+  optional: boolean;
+  tokens: ParsedEventToken[];
+}
+
+interface ParsedEventLine {
+  segments: ParsedEventSegment[];
+  minTokens: number;
+  maxTokens: number;
+  maxSegToks: number;
+  hasOptional: boolean;
+  requiredExact: string[];
+  requiredPipe: string[][];
+}
+
+export interface PreparedEventQuery {
+  qWords: string[];
+  qWordSet: Set<string>;
+}
+
+const parsedEventLineCache = new Map<string, ParsedEventLine>();
 let cachedEventValidators: Record<string, (word: string, precise: boolean) => number> | null = null;
 
 function getEventValidators() {
@@ -338,11 +360,46 @@ function getEventValidators() {
   return cachedEventValidators;
 }
 
-function parseEventLineSegments(lineLow: string): EventSegment[] {
-  const cached = parsedEventLineCache.get(lineLow);
+function compileEventToken(rawToken: string): ParsedEventToken {
+  let cleanTok = rawToken;
+  let possessive = false;
+  if (cleanTok.endsWith("'s")) {
+    possessive = true;
+    cleanTok = cleanTok.slice(0, -2);
+  }
+  if (cleanTok.startsWith('<') && cleanTok.endsWith('>')) {
+    const inner = cleanTok.slice(1, -1);
+    if (inner.startsWith("'") && inner.endsWith("'")) {
+      return { possessive, kind: 'literalPlaceholder', value: inner.slice(1, -1) };
+    }
+    return { possessive, kind: 'placeholder', value: inner };
+  }
+  if (cleanTok.includes('|')) {
+    const opts = cleanTok.split('|').map((opt) => opt.replace(/[<>']/g, ''));
+    return { possessive, kind: 'pipe', value: cleanTok, pipeOptions: opts };
+  }
+  return { possessive, kind: 'exact', value: cleanTok };
+}
+
+function parseEventLine(eventLine: string): ParsedEventLine {
+  const cached = parsedEventLineCache.get(eventLine);
   if (cached) return cached;
 
-  const segments: EventSegment[] = [];
+  const lineLow = eventLine.toLowerCase().trim();
+  const cachedLow = lineLow !== eventLine ? parsedEventLineCache.get(lineLow) : undefined;
+  if (cachedLow) {
+    parsedEventLineCache.set(eventLine, cachedLow);
+    return cachedLow;
+  }
+
+  const segments: ParsedEventSegment[] = [];
+  let minTokens = 0;
+  let maxTokens = 0;
+  let maxSegToks = 1;
+  let hasOptional = false;
+  const requiredExact: string[] = [];
+  const requiredPipe: string[][] = [];
+
   let i = 0;
   const n = lineLow.length;
 
@@ -364,7 +421,11 @@ function parseEventLineSegments(lineLow: string): EventSegment[] {
         .split(/\s+/)
         .filter(Boolean);
       if (innerTokens.length > 0) {
-        segments.push({ optional: true, tokens: innerTokens });
+        const compiled = innerTokens.map(compileEventToken);
+        segments.push({ optional: true, tokens: compiled });
+        hasOptional = true;
+        maxTokens += compiled.length;
+        if (compiled.length > maxSegToks) maxSegToks = compiled.length;
       }
       i = j;
     } else {
@@ -372,60 +433,70 @@ function parseEventLineSegments(lineLow: string): EventSegment[] {
       while (j < n && lineLow[j] !== ' ' && lineLow[j] !== '(') j++;
       const tok = lineLow.slice(i, j).replace(/[()]/g, '');
       if (tok) {
-        segments.push({ optional: false, tokens: [tok] });
+        const compiled = compileEventToken(tok);
+        segments.push({ optional: false, tokens: [compiled] });
+        minTokens += 1;
+        maxTokens += 1;
+        if (compiled.kind === 'exact') {
+          requiredExact.push(compiled.possessive ? compiled.value + "'s" : compiled.value);
+        } else if (compiled.kind === 'pipe' && compiled.pipeOptions) {
+          requiredPipe.push(
+            compiled.possessive ? compiled.pipeOptions.map((o) => o + "'s") : compiled.pipeOptions
+          );
+        }
       }
       i = j;
     }
   }
 
-  parsedEventLineCache.set(lineLow, segments);
-  return segments;
+  const parsed: ParsedEventLine = {
+    segments,
+    minTokens,
+    maxTokens,
+    maxSegToks,
+    hasOptional,
+    requiredExact,
+    requiredPipe,
+  };
+  parsedEventLineCache.set(lineLow, parsed);
+  if (lineLow !== eventLine) {
+    parsedEventLineCache.set(eventLine, parsed);
+  }
+  return parsed;
 }
 
-function scoreEventToken(
-  token: string,
+function scoreCompiledToken(
+  token: ParsedEventToken,
   qWord: string,
   validators: Record<string, (word: string, precise: boolean) => number>
 ): number {
-  let cleanTok = token;
   let cleanQ = qWord;
-
-  if (cleanTok.endsWith("'s")) {
+  if (token.possessive) {
     if (!cleanQ.endsWith("'s")) return 0;
-    cleanTok = cleanTok.slice(0, -2);
     cleanQ = cleanQ.slice(0, -2);
   }
 
-  if (cleanTok.startsWith('<') && cleanTok.endsWith('>')) {
-    const inner = cleanTok.slice(1, -1);
-    if (inner.startsWith("'") && inner.endsWith("'")) {
-      const lit = inner.slice(1, -1);
-      return lit === cleanQ ? 10 : 1;
+  switch (token.kind) {
+    case 'exact':
+      return token.value === cleanQ ? 10 : 0;
+    case 'pipe': {
+      const opts = token.pipeOptions!;
+      for (let i = 0; i < opts.length; i++) {
+        if (opts[i] === cleanQ) return 10;
+      }
+      return 0;
     }
-    const validator = ownGet(validators, inner);
-    if (validator) {
-      return validator(cleanQ, false);
+    case 'literalPlaceholder':
+      return token.value === cleanQ ? 10 : 1;
+    case 'placeholder': {
+      const validator = ownGet(validators, token.value);
+      return validator ? validator(cleanQ, false) : 1;
     }
-    return 1;
   }
-
-  if (cleanTok.includes('|')) {
-    const opts = cleanTok.split('|');
-    for (const opt of opts) {
-      if (opt.replace(/[<>']/g, '') === cleanQ) return 10;
-    }
-    return 0;
-  }
-
-  return cleanTok === cleanQ ? 10 : 0;
 }
 
-/**
- * Matches a Denizen script event line (`on player breaks diamond_ore:` or `player enters area`)
- * against an event specification pattern (`player breaks (<material>)`, `<entity> enters|exits <area>`).
- * Returns 10 on strong typed match, 7 on generic placeholder match, or 0 if no match.
- */
-export function matchEventPattern(eventLine: string, rawQuery: string): number {
+/** Pre-parses a user event query once so scanning hundreds of event patterns avoids repeated regex/token work. */
+export function prepareEventQuery(rawQuery: string): PreparedEventQuery | null {
   const cleaned = rawQuery
     .trim()
     .replace(/^(?:on|after)\s+/i, '')
@@ -433,31 +504,68 @@ export function matchEventPattern(eventLine: string, rawQuery: string): number {
     .trim()
     .toLowerCase();
 
-  if (!cleaned) return 0;
+  if (!cleaned) return null;
 
   // Strip event switches containing `:` (e.g. `flagged:vip`, `in:spawn`)
   const qWords = cleaned.split(/\s+/).filter((w) => w.length > 0 && !w.includes(':'));
-  if (qWords.length < 2 || qWords.length > 64) return 0;
+  if (qWords.length < 2 || qWords.length > 64) return null;
 
-  const segments = parseEventLineSegments(eventLine.toLowerCase().trim());
-  if (segments.length === 0) return 0;
+  return { qWords, qWordSet: new Set(qWords) };
+}
+
+export function matchEventPatternPrepared(eventLine: string, prepared: PreparedEventQuery): number {
+  const { qWords, qWordSet } = prepared;
+  const parsed = parseEventLine(eventLine);
+  const segLen = parsed.segments.length;
+  if (segLen === 0) return 0;
+
+  const qLen = qWords.length;
+  if (qLen < parsed.minTokens || qLen > parsed.maxTokens) return 0;
+
+  for (let i = 0; i < parsed.requiredExact.length; i++) {
+    if (!qWordSet.has(parsed.requiredExact[i])) return 0;
+  }
+  for (let i = 0; i < parsed.requiredPipe.length; i++) {
+    const opts = parsed.requiredPipe[i];
+    let found = false;
+    for (let j = 0; j < opts.length; j++) {
+      if (qWordSet.has(opts[j])) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return 0;
+  }
 
   const validators = getEventValidators();
-  const qStride = qWords.length + 1;
-  let maxSegToks = 1;
-  for (let i = 0; i < segments.length; i++) {
-    if (segments[i].tokens.length > maxSegToks) maxSegToks = segments[i].tokens.length;
+  const segments = parsed.segments;
+
+  // Fast linear pass when there are no optional segments (exact token count already verified)
+  if (!parsed.hasOptional) {
+    let minScore = 10;
+    let qi = 0;
+    for (let s = 0; s < segLen; s++) {
+      const toks = segments[s].tokens;
+      for (let t = 0; t < toks.length; t++) {
+        const tokScore = scoreCompiledToken(toks[t], qWords[qi++], validators);
+        if (tokScore === 0) return 0;
+        if (tokScore < minScore) minScore = tokScore;
+      }
+    }
+    return minScore >= 10 ? 10 : 7;
   }
-  const tokStride = maxSegToks + 1;
-  const memo = new Map<number, number>();
+
+  const qStride = qLen + 1;
+  const tokStride = parsed.maxSegToks + 1;
+  const memo = new Int8Array((segLen + 1) * tokStride * qStride).fill(-1);
 
   const solve = (segIdx: number, tokIdx: number, qIdx: number): number => {
-    if (segIdx === segments.length) {
-      return qIdx === qWords.length ? 10 : 0;
+    if (segIdx === segLen) {
+      return qIdx === qLen ? 10 : 0;
     }
     const key = (segIdx * tokStride + tokIdx) * qStride + qIdx;
-    const prev = memo.get(key);
-    if (prev !== undefined) return prev;
+    const prev = memo[key];
+    if (prev !== -1) return prev;
 
     const seg = segments[segIdx];
     let best = 0;
@@ -469,18 +577,18 @@ export function matchEventPattern(eventLine: string, rawQuery: string): number {
     if (tokIdx === seg.tokens.length) {
       const nextScore = solve(segIdx + 1, 0, qIdx);
       if (nextScore > best) best = nextScore;
-    } else if (qIdx < qWords.length) {
-      const tokScore = scoreEventToken(seg.tokens[tokIdx], qWords[qIdx], validators);
+    } else if (qIdx < qLen) {
+      const tokScore = scoreCompiledToken(seg.tokens[tokIdx], qWords[qIdx], validators);
       if (tokScore > 0) {
         const rest = solve(segIdx, tokIdx + 1, qIdx + 1);
         if (rest > 0) {
-          const combined = Math.min(tokScore, rest);
+          const combined = tokScore < rest ? tokScore : rest;
           if (combined > best) best = combined;
         }
       }
     }
 
-    memo.set(key, best);
+    memo[key] = best;
     return best;
   };
 
@@ -488,4 +596,15 @@ export function matchEventPattern(eventLine: string, rawQuery: string): number {
   if (score >= 10) return 10;
   if (score > 0) return 7;
   return 0;
+}
+
+/**
+ * Matches a Denizen script event line (`on player breaks diamond_ore:` or `player enters area`)
+ * against an event specification pattern (`player breaks (<material>)`, `<entity> enters|exits <area>`).
+ * Returns 10 on strong typed match, 7 on generic placeholder match, or 0 if no match.
+ */
+export function matchEventPattern(eventLine: string, rawQuery: string): number {
+  const prepared = prepareEventQuery(rawQuery);
+  if (!prepared) return 0;
+  return matchEventPatternPrepared(eventLine, prepared);
 }

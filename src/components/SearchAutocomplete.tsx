@@ -4,7 +4,7 @@ import React, { useEffect, useState, useMemo, useRef, useDeferredValue } from 'r
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, BookOpen, Code, Tag, Zap, Cpu, Terminal, FileCode } from 'lucide-react';
-import { SearchSuggestion, filterSuggestions, parseSuggestionsPayload } from '@/lib/suggestions';
+import { SearchSuggestion, filterSuggestions, parseSuggestionsPayload, warmSuggestionsIndex } from '@/lib/suggestions';
 import { encodePathSegment } from '@/lib/util';
 
 interface SearchAutocompleteProps {
@@ -50,6 +50,7 @@ async function getSuggestionsData(): Promise<SearchSuggestion[]> {
       if (res.ok) {
         const raw = await res.json();
         const data = parseSuggestionsPayload(raw);
+        warmSuggestionsIndex(data);
         if (!suggestionsVersion || suggestionsVersion === ver) {
           memorySuggestions = data;
           loadedVersion = ver;

@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
-import { cookies } from 'next/headers';
-import { ThemeProvider, Theme } from '@/components/ThemeProvider';
+import { Plus_Jakarta_Sans, Space_Grotesk, JetBrains_Mono } from 'next/font/google';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { Navbar } from '@/components/Navbar';
 import { Footer } from '@/components/Footer';
 import { SearchProvider } from '@/components/SearchContext';
@@ -12,6 +12,29 @@ import { getMetaStatus } from '@/lib/meta-status';
 import { siteUrl } from '@/lib/site-url';
 import { Suspense } from 'react';
 import './globals.css';
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  variable: '--font-plus-jakarta',
+  display: 'swap',
+});
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  variable: '--font-space-grotesk',
+  display: 'swap',
+});
+
+const jetBrainsMono = JetBrains_Mono({
+  subsets: ['latin', 'cyrillic'],
+  variable: '--font-jetbrains-mono',
+  display: 'swap',
+});
+
+const FONT_VARS_CLASS = `${plusJakartaSans.variable} ${spaceGrotesk.variable} ${jetBrainsMono.variable}`;
+
+const THEME_INIT_SCRIPT =
+  "(function(){try{var v=function(x){return x==='dark'||x==='black'||x==='graphite'||x==='light'};var m=document.cookie.match(/(?:^|; )cookie_theme=([^;]*)/);var t=m?decodeURIComponent(m[1]):'';if(!v(t))t=localStorage.getItem('theme')||'';if(v(t)){var r=document.documentElement;r.classList.remove('dark','theme-black','theme-graphite');if(t==='black')r.classList.add('dark','theme-black');else if(t==='graphite')r.classList.add('dark','theme-graphite');else if(t==='dark')r.classList.add('dark');r.setAttribute('data-theme',t);r.style.colorScheme=t==='light'?'light':'dark';}}catch(e){}})();";
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -64,32 +87,22 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const [cookieStore, metaStatus] = await Promise.all([cookies(), getMetaStatus()]);
-  const themeCookie = cookieStore.get('cookie_theme')?.value;
-  const initialTheme: Theme =
-    themeCookie === 'dark' ? 'dark' :
-    themeCookie === 'graphite' ? 'graphite' :
-    themeCookie === 'light' ? 'light' : 'black';
-  const htmlClass =
-    initialTheme === 'black' ? 'dark theme-black' :
-    initialTheme === 'graphite' ? 'dark theme-graphite' :
-    initialTheme === 'dark' ? 'dark' : '';
-
-  const colorScheme = initialTheme === 'light' ? 'light' : 'dark';
+  const metaStatus = await getMetaStatus();
 
   return (
-    <html lang="en" className={htmlClass} data-theme={initialTheme} style={{ colorScheme }} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={`${FONT_VARS_CLASS} dark theme-black`}
+      data-theme="black"
+      style={{ colorScheme: 'dark' }}
+      suppressHydrationWarning
+    >
       <head>
         <meta name="color-scheme" content="dark light" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
-        />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen flex flex-col antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--accent-primary)]">
-        <ThemeProvider initialTheme={initialTheme}>
+        <ThemeProvider initialTheme="black">
           <Suspense fallback={null}>
             <NavigationProgressBar />
           </Suspense>

@@ -114,6 +114,7 @@ export function DocSearchBar({ basePath, placeholder, initialValue }: DocSearchB
             setIsOpen(true);
             setActiveIndex(-1);
           }}
+          onMouseEnter={preloadSuggestions}
           onFocus={() => {
             preloadSuggestions();
             if (filterValue.trim()) setIsOpen(true);
