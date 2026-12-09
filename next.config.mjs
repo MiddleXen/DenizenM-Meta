@@ -22,6 +22,9 @@ const cspDirectives = [
 
 const nextConfig = {
   poweredByHeader: false,
+  // Nginx handles Brotli/gzip compression on self-hosted VDS (and strips upstream Accept-Encoding);
+  // disabling Next.js compression there avoids redundant middleware work and duplicate Vary headers.
+  compress: Boolean(process.env.VERCEL),
   images: {
     unoptimized: true,
   },
@@ -36,6 +39,12 @@ const nextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Content-Security-Policy', value: cspDirectives },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()' },
+        ],
+      },
+      {
+        source: '/data/:file(search-suggestions|changelog|meta-index).json',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=300, s-maxage=300, stale-while-revalidate=3600' },
         ],
       },
     ];

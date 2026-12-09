@@ -167,14 +167,32 @@ export async function GET(req: NextRequest) {
     pool = docs.allObjects;
   } else {
     const lookup = getDocsLookup(docs);
-    pool = [];
-    if (types.has('Command')) pool.push(...lookup.commands);
-    if (types.has('Tag')) pool.push(...lookup.tags);
-    if (types.has('Event')) pool.push(...lookup.events);
-    if (types.has('Mechanism')) pool.push(...lookup.mechanisms);
-    if (types.has('Action')) pool.push(...lookup.actions);
-    if (types.has('Language')) pool.push(...lookup.languages);
-    if (types.has('ObjectType')) pool.push(...lookup.objectTypes);
+    if (types.size === 1) {
+      const only = types.values().next().value;
+      pool =
+        only === 'Command'
+          ? lookup.commands
+          : only === 'Tag'
+          ? lookup.tags
+          : only === 'Event'
+          ? lookup.events
+          : only === 'Mechanism'
+          ? lookup.mechanisms
+          : only === 'Action'
+          ? lookup.actions
+          : only === 'Language'
+          ? lookup.languages
+          : lookup.objectTypes;
+    } else {
+      pool = [];
+      if (types.has('Command')) pool.push(...lookup.commands);
+      if (types.has('Tag')) pool.push(...lookup.tags);
+      if (types.has('Event')) pool.push(...lookup.events);
+      if (types.has('Mechanism')) pool.push(...lookup.mechanisms);
+      if (types.has('Action')) pool.push(...lookup.actions);
+      if (types.has('Language')) pool.push(...lookup.languages);
+      if (types.has('ObjectType')) pool.push(...lookup.objectTypes);
+    }
   }
   const matches = searchAllObjects(pool, q);
 
