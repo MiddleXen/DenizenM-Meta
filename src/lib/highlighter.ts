@@ -528,11 +528,11 @@ export function parseLinksHelper(content: string): string {
   const internalSlug = encodeURIComponent(linkTarget.trim().toLowerCase());
 
   switch (linkType) {
-    case 'url':
-      if (targetName.startsWith('https://')) {
-        const rewritten = rewriteGuideHref(targetName, defaultGuideUrl());
-        const finalUrl = rewritten || targetName;
-        const finalLabel = rewritten ? escapeForHTML(rewritten) : escapedName;
+    case 'url': {
+      const rewrittenGuide = rewriteGuideHref(targetName, defaultGuideUrl());
+      if (rewrittenGuide || targetName.startsWith('https://')) {
+        const finalUrl = rewrittenGuide || targetName;
+        const finalLabel = rewrittenGuide ? escapeForHTML(rewrittenGuide) : escapedName;
         prefix = '<span title="External Link">&#x1f517;</span>';
         fixedLink = `<a class="meta_link_anchor" href="${escapeHtmlAttr(finalUrl)}" target="_blank" rel="noopener noreferrer">${finalLabel}</a>`;
       } else {
@@ -540,6 +540,7 @@ export function parseLinksHelper(content: string): string {
         fixedLink = 'Link Blocked';
       }
       break;
+    }
     case 'command':
       prefix = 'Command:';
       fixedLink = `<a class="meta_link_anchor" href="/Docs/Commands/${internalSlug}">${escapedName}</a>`;

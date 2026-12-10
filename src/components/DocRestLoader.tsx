@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { reconcileGuideLinksIn } from '@/lib/companion-url';
 import { tryFlushPendingFlash } from '@/lib/flasher';
 import {
   parseRestChunks,
@@ -198,6 +199,7 @@ export function DocRestLoader({
           mountedSet.add(idx);
           const el = chunkEls[idx];
           el.innerHTML = chunks[idx].html;
+          reconcileGuideLinksIn(el);
           el.style.minHeight = '';
           observer?.unobserve(el);
           syncChunkHeaders(el);

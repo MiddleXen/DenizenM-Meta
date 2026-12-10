@@ -2,6 +2,7 @@
  * Flasher and smooth scroll utility for Denizen Meta documentation
  */
 
+import { reconcileGuideLinksIn } from './companion-url';
 import { ensureAnyRestAnchorMounted } from './doc-rest-registry';
 
 declare global {
@@ -269,6 +270,7 @@ export async function ensureDeferredRelatedLoaded(wrapper: Element): Promise<boo
       const html = await res.text();
       if (!body.isConnected) return false;
       body.innerHTML = html;
+      reconcileGuideLinksIn(body);
       delete body.dataset.relatedDeferred;
       delete body.dataset.relatedLoading;
       if (btn && labelSpan && btn.dataset.closedLabelHtml && body.hidden) {

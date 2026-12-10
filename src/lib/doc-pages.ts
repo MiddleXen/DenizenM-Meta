@@ -9,6 +9,7 @@ import {
 } from './async-safety';
 import { matchEventPatternPrepared, prepareEventQuery } from './meta-data';
 import { expandInheritedQueries, normalizeScriptQuery } from './object-inheritance';
+import { defaultGuideUrl, rewriteGuideHref } from './companion-url';
 import { cleanTag, ownGet, stripMetaLinksToText } from './util';
 import { FEATURES_STYLE_RE_SRC } from './card-height';
 import { hrefForSuggestion } from './suggestions';
@@ -621,9 +622,18 @@ export const loadDocPage = cache(async (kind: DocKind, rawId: string | null) => 
   return { model, restUrl };
 });
 
+const INLINE_GUIDE_URL_RE =
+  /https?:\/\/(?:guide\.denizenscript\.com|denizenm-guide\.middlexen\.dev|denizenm-guide\.vercel\.app)(?:[^\s<>)"']*)/gi;
+
 export function cleanPlainSummary(raw: string | undefined, maxLen = 220): string {
   if (!raw) return '';
+  const guideBase = defaultGuideUrl();
   const cleaned = stripMetaLinksToText(raw.replace(/\r/g, ''))
+    .replace(INLINE_GUIDE_URL_RE, (matched) => {
+      const trimmed = matched.replace(/[.,;:!?]+$/, '');
+      const trailing = matched.slice(trimmed.length);
+      return (rewriteGuideHref(trimmed, guideBase) || trimmed) + trailing;
+    })
     .replace(/<\/?code>/gi, '')
     .replace(/\s+/g, ' ')
     .trim();

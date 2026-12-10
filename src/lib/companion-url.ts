@@ -103,3 +103,34 @@ export function rewriteGuideHrefForHost(
 ): string | null {
   return rewriteGuideHref(href, resolveGuideUrlForHost(hostname, fallback));
 }
+
+const GUIDE_ANCHOR_SELECTOR = 'a[href*="guide.denizenscript.com"], a[href*="denizenm-guide."]';
+
+/**
+ * Rewrites a single Guide anchor's `href` (and matching plain-URL text) for the active hostname.
+ */
+export function reconcileGuideAnchor(anchor: HTMLAnchorElement, hostname?: string): void {
+  const rawHref = anchor.getAttribute('href');
+  if (!rawHref) return;
+  const host = hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+  const rewritten = rewriteGuideHrefForHost(rawHref, host);
+  if (rewritten && rewritten !== rawHref) {
+    anchor.setAttribute('href', rewritten);
+    if (anchor.childElementCount === 0 && anchor.textContent?.trim() === rawHref) {
+      anchor.textContent = rewritten;
+    }
+  }
+}
+
+/**
+ * Reconciles all Guide links inside a DOM subtree (used on route mount, DocRestLoader chunks,
+ * and deferred related-matches injections).
+ */
+export function reconcileGuideLinksIn(root: ParentNode | null | undefined, hostname?: string): void {
+  if (!root || typeof window === 'undefined') return;
+  const host = hostname ?? window.location.hostname;
+  const anchors = root.querySelectorAll<HTMLAnchorElement>(GUIDE_ANCHOR_SELECTOR);
+  for (const anchor of anchors) {
+    reconcileGuideAnchor(anchor, host);
+  }
+}

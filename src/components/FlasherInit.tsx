@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Check } from 'lucide-react';
-import { rewriteGuideHrefForHost } from '@/lib/companion-url';
+import { reconcileGuideAnchor, reconcileGuideLinksIn } from '@/lib/companion-url';
 import {
   autoflash,
   clearPendingFlash,
@@ -47,18 +47,6 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function reconcileGuideAnchor(anchor: HTMLAnchorElement): void {
-  const rawHref = anchor.getAttribute('href');
-  if (!rawHref) return;
-  const rewritten = rewriteGuideHrefForHost(rawHref, window.location.hostname);
-  if (rewritten && rewritten !== rawHref) {
-    anchor.setAttribute('href', rewritten);
-    if (anchor.childElementCount === 0 && anchor.textContent?.trim() === rawHref) {
-      anchor.textContent = rewritten;
-    }
-  }
-}
-
 export function FlasherInit() {
   const router = useRouter();
   const pathname = usePathname();
@@ -86,12 +74,7 @@ export function FlasherInit() {
     if (typeof window !== 'undefined' && window.location.hash.length > 1) {
       autoflash();
     }
-    const anchors = document.querySelectorAll<HTMLAnchorElement>(
-      'a[href*="guide.denizenscript.com"], a[href*="denizenm-guide."]'
-    );
-    for (const anchor of anchors) {
-      reconcileGuideAnchor(anchor);
-    }
+    reconcileGuideLinksIn(document);
   }, [pathname]);
 
   useEffect(() => {
