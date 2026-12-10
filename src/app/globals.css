@@ -137,6 +137,17 @@
     overflow-y: scroll;
     /* Smooth theme transitions */
     transition: background-color 0.2s ease, color 0.2s ease;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0, "dlig" 0, "clig" 0;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0, "dlig" 0, "clig" 0;
   }
 
   * {

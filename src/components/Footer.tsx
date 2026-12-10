@@ -1,6 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { BookOpen, Braces } from 'lucide-react';
+import { defaultGuideUrl } from '@/lib/companion-url';
+import { GuideLink } from './GuideLink';
 import { MetaUpdatedNote } from './WhatsNew';
 
 function GithubIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -24,6 +26,8 @@ function DiscordIcon({ className = 'w-4 h-4' }: { className?: string }) {
 }
 
 export function Footer() {
+  const guideBaseUrl = defaultGuideUrl();
+
   return (
     <footer className="w-full border-t border-[var(--table-border)] bg-[var(--card-bg)]/50 mt-10 sm:mt-16">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
@@ -122,15 +126,13 @@ export function Footer() {
                 </a>
               </li>
               <li>
-                <a
-                  href="https://guide.denizenscript.com/"
-                  target="_blank"
-                  rel="noreferrer"
+                <GuideLink
+                  defaultBaseUrl={guideBaseUrl}
                   className="hover:text-[var(--accent-primary)] transition-colors inline-flex items-center gap-1.5 leading-none"
                 >
                   <BookOpen className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span className="leading-none">Official Beginner&apos;s Guide</span>
-                </a>
+                  <span className="leading-none">DenizenM Guide</span>
+                </GuideLink>
               </li>
               <li>
                 <a
@@ -159,10 +161,29 @@ export function Footer() {
           </div>
         </div>
 
-        <div className="mt-8 pt-4 border-t border-[var(--row-border)] flex flex-col sm:flex-row items-center justify-between text-[11px] text-[var(--text-muted)] opacity-80 gap-2">
-          <span>&copy; DenizenM Meta Project</span>
+        <div className="mt-8 pt-4 border-t border-[var(--row-border)] flex flex-col sm:flex-row items-center justify-between text-[11px] text-[var(--text-muted)] gap-2 text-center sm:text-left">
+          <span>
+            &copy; 2026 MiddleXen (
+            <a
+              href="https://github.com/MiddleXen/DenizenM-Meta/blob/main/LICENSE"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-[var(--accent-primary)] transition-colors"
+            >
+              MIT License
+            </a>
+            ) &middot; Denizen &amp; Meta &copy; The Denizen Script Team (
+            <a
+              href="https://github.com/DenizenScript/Denizen/blob/dev/LICENSE.txt"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-[var(--accent-primary)] transition-colors"
+            >
+              MIT License
+            </a>
+            )
+          </span>
           <MetaUpdatedNote />
-          <span>Engineered for Denizen Scriptwriters</span>
         </div>
       </div>
     </footer>

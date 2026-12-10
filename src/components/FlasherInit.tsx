@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Check } from 'lucide-react';
+import { rewriteGuideHrefForHost } from '@/lib/companion-url';
 import {
   autoflash,
   clearPendingFlash,
@@ -46,6 +47,18 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function reconcileGuideAnchor(anchor: HTMLAnchorElement): void {
+  const rawHref = anchor.getAttribute('href');
+  if (!rawHref) return;
+  const rewritten = rewriteGuideHrefForHost(rawHref, window.location.hostname);
+  if (rewritten && rewritten !== rawHref) {
+    anchor.setAttribute('href', rewritten);
+    if (anchor.childElementCount === 0 && anchor.textContent?.trim() === rawHref) {
+      anchor.textContent = rewritten;
+    }
+  }
+}
+
 export function FlasherInit() {
   const router = useRouter();
   const pathname = usePathname();
@@ -67,10 +80,17 @@ export function FlasherInit() {
   }, []);
 
   // Re-run hash autoflash on SPA route transitions (e.g. clicking ObjectTypes -> /Docs/Tags#playertag)
+  // and reconcile any pre-rendered Guide links to match the active Vercel/MiddleXen domain.
   useEffect(() => {
     clearPendingFlash();
     if (typeof window !== 'undefined' && window.location.hash.length > 1) {
       autoflash();
+    }
+    const anchors = document.querySelectorAll<HTMLAnchorElement>(
+      'a[href*="guide.denizenscript.com"], a[href*="denizenm-guide."]'
+    );
+    for (const anchor of anchors) {
+      reconcileGuideAnchor(anchor);
     }
   }, [pathname]);
 
@@ -94,9 +114,22 @@ export function FlasherInit() {
       btnTimers.set(btn, timer);
     };
 
+    const reconcileFromEvent = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (anchor) {
+        reconcileGuideAnchor(anchor);
+      }
+    };
+
     const handleClick = async (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
+
+      const clickedAnchor = target.closest('a[href]') as HTMLAnchorElement | null;
+      if (clickedAnchor) {
+        reconcileGuideAnchor(clickedAnchor);
+      }
 
       // 1. Toggle collapsible mobile categories box
       const catToggleBtn = target.closest('button[data-categories-toggle]') as HTMLButtonElement | null;
@@ -220,9 +253,17 @@ export function FlasherInit() {
     };
 
     document.addEventListener('click', handleClick);
+    document.addEventListener('pointerover', reconcileFromEvent, { passive: true });
+    document.addEventListener('pointerdown', reconcileFromEvent, { passive: true });
+    document.addEventListener('focusin', reconcileFromEvent, { passive: true });
+    document.addEventListener('contextmenu', reconcileFromEvent, { passive: true });
 
     return () => {
       document.removeEventListener('click', handleClick);
+      document.removeEventListener('pointerover', reconcileFromEvent);
+      document.removeEventListener('pointerdown', reconcileFromEvent);
+      document.removeEventListener('focusin', reconcileFromEvent);
+      document.removeEventListener('contextmenu', reconcileFromEvent);
     };
   }, [router]);
 

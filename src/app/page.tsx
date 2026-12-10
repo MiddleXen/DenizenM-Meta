@@ -14,6 +14,8 @@ import {
   ArrowRight,
   ExternalLink,
 } from 'lucide-react';
+import { defaultGuideUrl } from '@/lib/companion-url';
+import { GuideLink } from '@/components/GuideLink';
 import { HomeSearch } from '@/components/HomeSearch';
 
 export const revalidate = 300;
@@ -156,6 +158,7 @@ export default async function HomePage() {
   ];
 
   const totalCount = counts.total;
+  const guideBaseUrl = defaultGuideUrl();
 
   return (
     <div className="w-full">
@@ -244,10 +247,8 @@ export default async function HomePage() {
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-6 pb-10 sm:pb-16">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4.5">
           {/* Beginner's Guide Card */}
-          <a
-            href="https://guide.denizenscript.com/"
-            target="_blank"
-            rel="noreferrer"
+          <GuideLink
+            defaultBaseUrl={guideBaseUrl}
             className="home-tile p-4 sm:p-5 rounded-2xl bg-[var(--card-bg)] border border-[var(--table-border)] hover:border-[var(--accent-border)] shadow-[var(--card-shadow)] transition-[border-color,box-shadow] duration-200 flex flex-col justify-between group no-underline hover:no-underline"
           >
             <div>
@@ -258,17 +259,17 @@ export default async function HomePage() {
                 <ExternalLink className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--accent-primary)] transition-colors" />
               </div>
               <h3 className="font-display text-base font-bold text-[var(--text-page)] group-hover:text-[var(--accent-primary)] transition-colors">
-                Beginner&apos;s Guide
+                DenizenM Guide
               </h3>
               <p className="mt-2 text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
                 Step-by-step tutorial series covering script containers, tag syntax, events, and script structures.
               </p>
             </div>
             <div className="mt-4 pt-3 border-t border-[var(--row-border)] flex items-center justify-between text-xs font-semibold text-[var(--accent-primary)]">
-              <span>Read Official Guide</span>
+              <span>Read DenizenM Guide</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
             </div>
-          </a>
+          </GuideLink>
 
           {/* Discord Community Card */}
           <a

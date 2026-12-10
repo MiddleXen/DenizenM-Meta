@@ -1,7 +1,9 @@
 import { Metadata } from 'next';
 import { buildDocPageMetadata, loadDocPage } from '@/lib/doc-pages';
 import { fixID } from '@/lib/util';
+import { defaultGuideUrl } from '@/lib/companion-url';
 import { DocPageLayout } from '@/components/DocPageLayout';
+import { GuideLink } from '@/components/GuideLink';
 
 export const revalidate = 300;
 
@@ -30,7 +32,7 @@ export default async function LanguagesPage({ params }: PageProps) {
       description={
         <>
           Language Explanations cover core systems, syntax rules, and architecture of DenizenM in technical detail beyond{' '}
-          <a href="https://guide.denizenscript.com/" target="_blank" rel="noreferrer">The Beginner&apos;s Guide</a>.
+          <GuideLink defaultBaseUrl={defaultGuideUrl()}>The Beginner&apos;s Guide</GuideLink>.
         </>
       }
       searchPlaceholder="Search Language Explanations..."

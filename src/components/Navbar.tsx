@@ -8,6 +8,7 @@ import { fixInputLayout } from '@/lib/keyboard-layout';
 import { useSearchContext } from './SearchContext';
 import { WhatsNewButton, WhatsNewMenuItem } from './WhatsNew';
 import { Search, ChevronDown, Check, Menu, X, BookOpen, Palette } from 'lucide-react';
+import { GuideLink } from './GuideLink';
 import { SearchAutocomplete, preloadSuggestions } from './SearchAutocomplete';
 
 const NAV_LINKS = [
@@ -28,7 +29,7 @@ function DiscordIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-export function Navbar() {
+export function Navbar({ defaultGuideUrl }: { defaultGuideUrl: string }) {
   const pathname = usePathname();
   const { theme, setTheme } = useTheme();
   const { searchValue, setSearchValue, triggerSearch } = useSearchContext();
@@ -382,15 +383,13 @@ export function Navbar() {
             {/* Quick external links */}
             <div className="hidden sm:flex items-center gap-1 border-l border-[var(--table-border)] pl-2">
               <WhatsNewButton />
-              <a
-                href="https://guide.denizenscript.com/"
-                target="_blank"
-                rel="noreferrer"
-                title="Beginner's Guide"
+              <GuideLink
+                defaultBaseUrl={defaultGuideUrl}
+                title="DenizenM Guide"
                 className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-page)] hover:bg-[var(--accent-soft)] transition-colors"
               >
                 <BookOpen className="w-4 h-4" />
-              </a>
+              </GuideLink>
               <a
                 href="https://discord.gg/F2nftfP3nq"
                 target="_blank"
@@ -573,15 +572,13 @@ export function Navbar() {
             </div>
 
             <div className="sm:hidden pt-2.5 border-t border-[var(--row-border)] flex items-center gap-2">
-              <a
-                href="https://guide.denizenscript.com/"
-                target="_blank"
-                rel="noreferrer"
+              <GuideLink
+                defaultBaseUrl={defaultGuideUrl}
                 className="flex-1 px-3 py-2 rounded-lg text-xs font-semibold bg-[var(--code-bg)] text-[var(--text-page)] border border-[var(--table-border)] inline-flex items-center justify-center gap-1.5"
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>Beginner&apos;s Guide</span>
-              </a>
+              </GuideLink>
               <a
                 href="https://discord.gg/F2nftfP3nq"
                 target="_blank"

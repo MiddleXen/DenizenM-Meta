@@ -1,7 +1,9 @@
 import { Metadata } from 'next';
 import { buildDocPageMetadata, loadDocPage } from '@/lib/doc-pages';
 import { fixID } from '@/lib/util';
+import { defaultGuideUrl } from '@/lib/companion-url';
 import { DocPageLayout } from '@/components/DocPageLayout';
+import { GuideLink } from '@/components/GuideLink';
 
 export const revalidate = 300;
 
@@ -30,7 +32,7 @@ export default async function TagsPage({ params }: PageProps) {
       description={
         <>
           Tags are written <code>&lt;between these marks&gt;</code> and are critical to scripts as the primary way to read data and compute values.{' '}
-          Learn more in <a href="https://guide.denizenscript.com/" target="_blank" rel="noreferrer">The Beginner&apos;s Guide</a>.
+          Learn more in <GuideLink defaultBaseUrl={defaultGuideUrl()}>The Beginner&apos;s Guide</GuideLink>.
         </>
       }
       searchPlaceholder="Search Tags..."

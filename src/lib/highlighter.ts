@@ -1,4 +1,5 @@
-import { cleanTag, escapeForHTML, escapeQuickSimple, urlSafe } from './util';
+import { defaultGuideUrl, rewriteGuideHref } from './companion-url';
+import { cleanTag, escapeForHTML, escapeHtmlAttr, escapeQuickSimple, urlSafe } from './util';
 
 const CHAR_TAG_START = '\u0001';
 const CHAR_TAG_END = '\u0002';
@@ -529,8 +530,11 @@ export function parseLinksHelper(content: string): string {
   switch (linkType) {
     case 'url':
       if (targetName.startsWith('https://')) {
+        const rewritten = rewriteGuideHref(targetName, defaultGuideUrl());
+        const finalUrl = rewritten || targetName;
+        const finalLabel = rewritten ? escapeForHTML(rewritten) : escapedName;
         prefix = '<span title="External Link">&#x1f517;</span>';
-        fixedLink = `<a class="meta_link_anchor" href="${targetName}" target="_blank" rel="noopener noreferrer">${escapedName}</a>`;
+        fixedLink = `<a class="meta_link_anchor" href="${escapeHtmlAttr(finalUrl)}" target="_blank" rel="noopener noreferrer">${finalLabel}</a>`;
       } else {
         prefix = '';
         fixedLink = 'Link Blocked';

@@ -24,6 +24,7 @@ import {
   stripMetaLinksToText,
   urlSafe,
 } from './util';
+import { defaultGuideUrl, rewriteGuideHref } from './companion-url';
 import {
   highlight,
   htmlizeSyntax,
@@ -1624,12 +1625,16 @@ export async function loadAllMetaDocs(
     const aID = escapeHtmlAttr(obj.cleanName);
     const aHref = '#' + encodeURIComponent(obj.cleanName);
 
+    const guideBaseUrl = defaultGuideUrl();
     const renderGuideRow = (guide?: string): string => {
       if (!guide) return '';
       // Only web links become clickable: a `javascript:` URL in a source comment must never run on the site.
-      const guideHtml = /^https?:\/\//i.test(guide)
-        ? `<a href="${escapeHtmlAttr(guide)}" target="_blank" rel="noopener noreferrer">${escapeForHTML(guide)}</a>`
-        : escapeForHTML(guide);
+      const resolvedGuide = /^https?:\/\//i.test(guide)
+        ? rewriteGuideHref(guide, guideBaseUrl) || guide
+        : guide;
+      const guideHtml = /^https?:\/\//i.test(resolvedGuide)
+        ? `<a href="${escapeHtmlAttr(resolvedGuide)}" target="_blank" rel="noopener noreferrer">${escapeForHTML(resolvedGuide)}</a>`
+        : escapeForHTML(resolvedGuide);
       return tableLine('default', 'Related Guide Page', guideHtml, false);
     };
 

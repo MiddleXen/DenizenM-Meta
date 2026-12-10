@@ -9,6 +9,7 @@ import { NavigationProgressBar } from '@/components/NavigationProgressBar';
 import { FlasherInit } from '@/components/FlasherInit';
 import { WhatsNewProvider } from '@/components/WhatsNew';
 import { getMetaStatus } from '@/lib/meta-status';
+import { defaultGuideUrl } from '@/lib/companion-url';
 import { siteUrl } from '@/lib/site-url';
 import { Suspense } from 'react';
 import './globals.css';
@@ -88,6 +89,7 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const metaStatus = await getMetaStatus();
+  const guideBaseUrl = defaultGuideUrl();
 
   return (
     <html
@@ -108,7 +110,7 @@ export default async function RootLayout({
           </Suspense>
           <SearchProvider>
             <WhatsNewProvider status={metaStatus}>
-              <Navbar />
+              <Navbar defaultGuideUrl={guideBaseUrl} />
               <main className="flex-1 w-full flex flex-col relative z-10">
                 {children}
               </main>
