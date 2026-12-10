@@ -577,7 +577,7 @@ export function Navbar({ defaultGuideUrl }: { defaultGuideUrl: string }) {
                 className="flex-1 px-3 py-2 rounded-lg text-xs font-semibold bg-[var(--code-bg)] text-[var(--text-page)] border border-[var(--table-border)] inline-flex items-center justify-center gap-1.5"
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>Beginner&apos;s Guide</span>
+                <span>DenizenM Guide</span>
               </GuideLink>
               <a
                 href="https://discord.gg/F2nftfP3nq"
